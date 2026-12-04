@@ -1,0 +1,467 @@
+1
+00:00:00,000 --> 00:00:04,517
+Imagina entrar a un aula y que la
+propia sala sienta tu movimiento.
+
+2
+00:00:04,597 --> 00:00:08,000
+Sin cámaras apuntándote,
+sin micrófonos ni radares.
+
+3
+00:00:08,080 --> 00:00:09,881
+Solo el Wi-Fi
+que ya existe.
+
+4
+00:00:09,961 --> 00:00:13,573
+Eso es AulaSense, y en los
+próximos minutos te muestro
+
+5
+00:00:13,653 --> 00:00:17,334
+cómo funciona, pieza por
+pieza, dentro de un solo chip.
+
+6
+00:00:17,414 --> 00:00:20,593
+AulaSense es un sensor
+de movimiento y ocupación
+
+7
+00:00:20,673 --> 00:00:23,921
+dinámica con inteligencia
+artificial en el borde.
+
+8
+00:00:24,001 --> 00:00:27,942
+Un ESP32-S3 detecta el movimiento
+usando las señales Wi-Fi,
+
+9
+00:00:28,022 --> 00:00:32,310
+publica eventos por MQTT y un
+dashboard web los muestra en vivo.
+
+10
+00:00:32,390 --> 00:00:35,500
+Todo el procesamiento de
+detección ocurre en el
+
+11
+00:00:35,580 --> 00:00:39,244
+chip; el computador solo
+almacena, visualiza y analiza.
+
+12
+00:00:39,324 --> 00:00:41,587
+¿Por qué Wi-Fi CSI
+y no otra cosa?
+
+13
+00:00:41,667 --> 00:00:45,208
+Evaluamos seis tecnologías
+con una matriz ponderada.
+
+14
+00:00:45,288 --> 00:00:49,042
+ESPectre obtuvo treinta y
+dos puntos, muy por encima de
+
+15
+00:00:49,122 --> 00:00:52,805
+la visión embebida, que llegó
+a veintisiete coma tres.
+
+16
+00:00:52,885 --> 00:00:55,503
+La razón: es novedosa,
+funciona hoy, no
+
+17
+00:00:55,583 --> 00:00:58,698
+necesita comprar nada y
+no depende de rostros.
+
+18
+00:00:58,778 --> 00:01:05,717
+El cerebro es una placa GOOUUU
+ESP32-S3-CAM: procesador dual core a
+
+19
+00:01:05,797 --> 00:01:10,223
+doscientos cuarenta megahercios, dieciséis
+
+20
+00:01:10,303 --> 00:01:13,906
+megabytes de flash y ocho de PSRAM.
+
+21
+00:01:13,986 --> 00:01:18,159
+Trae cámara OV3660,
+buzzer y LEDs WS2812.
+
+22
+00:01:18,239 --> 00:01:24,434
+El firmware compila con ESP-IDF
+cinco punto cinco punto seis
+
+23
+00:01:24,514 --> 00:01:31,240
+sobre ESPectre tres punto dos, y
+el servidor corre en WSL Debian.
+
+24
+00:01:31,320 --> 00:01:34,072
+El Wi-Fi viaja en
+decenas de subportadoras.
+
+25
+00:01:34,152 --> 00:01:38,388
+Cuando alguien se mueve, sus
+reflexiones alteran la amplitud y la
+
+26
+00:01:38,468 --> 00:01:42,839
+fase de cada una: eso es la
+información de estado de canal, la CSI.
+
+27
+00:01:42,919 --> 00:01:46,818
+El chip analiza unas cien
+paquetes por segundo y decide cada
+
+28
+00:01:46,898 --> 00:01:52,145
+doscientos cincuenta milisegundos si hay
+movimiento, con un score de cero a uno.
+
+29
+00:01:52,225 --> 00:01:55,731
+Dentro del chip corre el
+detector ESPectre, cien por
+
+30
+00:01:55,811 --> 00:01:59,597
+ciento en el borde: el CSI
+crudo nunca sale de la placa.
+
+31
+00:01:59,677 --> 00:02:03,535
+La configuración viva usa el
+perfil Lightweight, con solo
+
+32
+00:02:03,615 --> 00:02:07,331
+dos mil dieciséis bytes de
+estado; el MLP de quinientos
+
+33
+00:02:07,411 --> 00:02:11,409
+veintinueve parámetros queda
+como perfil de alta precisión.
+
+34
+00:02:11,489 --> 00:02:14,713
+Tras unos diez segundos
+de calibración, detecta.
+
+35
+00:02:14,793 --> 00:02:18,457
+¿Y si la placa no logra
+conectarse al Wi-Fi del aula?
+
+36
+00:02:18,537 --> 00:02:22,993
+Levanta su propio punto de acceso
+fijo, AULASENSE-CFG, con WPA2.
+
+37
+00:02:23,073 --> 00:02:26,160
+En su portal web, un
+formulario guarda la red
+
+38
+00:02:26,240 --> 00:02:29,256
+en la memoria NVS y la
+placa reconecta sola.
+
+39
+00:02:29,336 --> 00:02:31,776
+El portal tiene
+guardas: cooldown de
+
+40
+00:02:31,856 --> 00:02:35,016
+cinco segundos y jamás
+registra la contraseña.
+
+41
+00:02:35,096 --> 00:02:38,426
+Actualizar el firmware no
+requiere desarmar nada.
+
+42
+00:02:38,506 --> 00:02:43,257
+Por MQTT se envía el comando; la
+placa descarga el binario, comprueba
+
+43
+00:02:43,337 --> 00:02:48,230
+su hash SHA dos cincuenta y seis y
+lo escribe en la partición inactiva.
+
+44
+00:02:48,310 --> 00:02:51,072
+Si el nuevo sistema
+no pasa el chequeo de
+
+45
+00:02:51,152 --> 00:02:54,482
+arranque, el bootloader
+hace rollback automático.
+
+46
+00:02:54,562 --> 00:02:57,892
+La prueba real tomó unos
+ciento sesenta segundos.
+
+47
+00:02:57,972 --> 00:03:01,610
+La placa publica en un broker
+Mosquitto, bajo el prefijo
+
+48
+00:03:01,690 --> 00:03:05,734
+aulasense barra v uno barra
+devices, con autenticación propia.
+
+49
+00:03:05,814 --> 00:03:09,520
+Cada doscientos cincuenta
+milisegundos envía el estado de
+
+50
+00:03:09,600 --> 00:03:13,711
+movimiento con su score; también
+salud, telemetría y la imagen.
+
+51
+00:03:13,791 --> 00:03:18,037
+Medido: entre catorce y trescientos
+sesenta y uno milisegundos en
+
+52
+00:03:18,117 --> 00:03:22,431
+el firmware, y el dashboard refleja
+todo en menos de dos segundos.
+
+53
+00:03:22,511 --> 00:03:25,773
+Al iniciarse el movimiento,
+la placa captura una foto
+
+54
+00:03:25,853 --> 00:03:29,115
+QVGA como evidencia del
+evento y la publica por MQTT.
+
+55
+00:03:29,195 --> 00:03:32,520
+Un enfriamiento de quince
+segundos evita duplicados, y
+
+56
+00:03:32,600 --> 00:03:35,284
+si el heap interno baja
+de noventa y cinco o
+
+57
+00:03:35,364 --> 00:03:39,268
+veinticuatro kilobytes, la captura
+se suspende automáticamente.
+
+58
+00:03:39,348 --> 00:03:43,638
+Si la cola se llena, se pierde la
+foto, pero el evento siempre llega.
+
+59
+00:03:43,718 --> 00:03:44,782
+No toda
+foto sirve.
+
+60
+00:03:44,862 --> 00:03:48,660
+Antes de gastar en descripción,
+una única llamada al modelo de
+
+61
+00:03:48,740 --> 00:03:52,602
+decisión Clef-flash ve la imagen
+y decide entre seis etiquetas.
+
+62
+00:03:52,682 --> 00:03:55,017
+Si marca imagen
+degradada con confianza
+
+63
+00:03:55,097 --> 00:03:58,641
+suficiente, la descripción con
+gemma se cancela sin coste.
+
+64
+00:03:58,721 --> 00:04:00,993
+De ochenta y una
+fotos, sesenta fueron
+
+65
+00:04:01,073 --> 00:04:04,108
+decididas; cuarenta y cinco
+resultaron degradadas.
+
+66
+00:04:04,188 --> 00:04:07,278
+Las fotos legibles pasan
+a un modelo de visión vía
+
+67
+00:04:07,358 --> 00:04:10,965
+OpenRouter, gemma, que las
+describe en una o dos frases en
+
+68
+00:04:11,045 --> 00:04:15,039
+español, sin identificar personas,
+y agrega etiquetas temáticas.
+
+69
+00:04:15,119 --> 00:04:20,085
+Esas descripciones alimentan la búsqueda
+por texto en la galería del dashboard.
+
+70
+00:04:20,165 --> 00:04:23,771
+Con límites de uso configurables
+y deduplicación por hash.
+
+71
+00:04:23,851 --> 00:04:27,270
+El servidor vive en WSL
+Debian, que está detrás de
+
+72
+00:04:27,350 --> 00:04:30,768
+un NAT, así que nada apunta
+directamente hacia él.
+
+73
+00:04:30,848 --> 00:04:34,267
+Son los túneles SSH
+invertidos los que publican el
+
+74
+00:04:34,347 --> 00:04:38,622
+dashboard y el servidor de
+actualizaciones en puertos del VPS.
+
+75
+00:04:38,702 --> 00:04:41,835
+Además, el sistema no
+asume la red local: toda
+
+76
+00:04:41,915 --> 00:04:45,976
+gestión remota viaja por MQTT
+iniciada por la propia placa.
+
+77
+00:04:46,056 --> 00:04:50,436
+El dashboard se abre con inicio
+de sesión: contraseña con Argon
+
+78
+00:04:50,516 --> 00:04:54,824
+dos id, cookie segura y bloqueo
+progresivo tras varios fallos.
+
+79
+00:04:54,904 --> 00:04:59,931
+Ofrece cinco pestañas: monitoreo en
+tiempo real con WebSocket, reportes,
+
+80
+00:05:00,011 --> 00:05:05,471
+validación con matriz de confusión,
+galería con búsqueda, y un panel de salud.
+
+81
+00:05:05,551 --> 00:05:10,578
+Todo con gráficas Chart.js y consultas
+SQL parametrizadas contra SQLite.
+
+82
+00:05:10,658 --> 00:05:14,749
+El proyecto avanzó por fases
+verificadas: del primer piloto hasta
+
+83
+00:05:14,829 --> 00:05:18,855
+las ampliaciones de imagen,
+servidor en WSL y actualización OTA.
+
+84
+00:05:18,935 --> 00:05:19,833
+¿El
+presupuesto?
+
+85
+00:05:19,913 --> 00:05:24,135
+La placa y el router ya existían,
+costo cero; el video con IA costó
+
+86
+00:05:24,215 --> 00:05:28,632
+cuatro dólares con seis centavos, y
+toda la decisión Clef, menos de un
+
+87
+00:05:28,712 --> 00:05:33,455
+centavo: unos cuatro dólares con cuarenta
+y cuatro en las partidas medidas.
+
+88
+00:05:33,535 --> 00:05:37,113
+AulaSense cumple las catorce
+condiciones del curso, y con
+
+89
+00:05:37,193 --> 00:05:40,705
+honestidad: con nuestro propio
+dataset, el recall fue de
+
+90
+00:05:40,785 --> 00:05:44,756
+ochocientos setenta y nueve
+milésimas en treinta y cinco casos.
+
+91
+00:05:44,836 --> 00:05:47,499
+Detecta movimiento y
+ocupación dinámica, no
+
+92
+00:05:47,579 --> 00:05:50,373
+presencia estacionaria
+ni cuenta de personas.
+
+93
+00:05:50,453 --> 00:05:52,725
+Es un proyecto
+completo: borde, nube,
+
+94
+00:05:52,805 --> 00:05:55,810
+inteligencia artificial,
+datos y documentación.
