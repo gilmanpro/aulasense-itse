@@ -141,10 +141,16 @@ LIMITE_DEFECTO = 10
 # cuando el cupo de la pasada no alcanza para toda la cola).
 ORDEN_DEFECTO = "asc"
 ORDENES_VALIDOS: tuple[str, ...] = ("asc", "desc")
-MAX_TOKENS_SALIDA = 200  # salida acotada (SPEC §7.3): ~150 tokens reales
+# F27 (hallazgo 2026-11-30): 200 truncaba la salida de gemma-3-4b-it por
+# OpenRouter (finish_reason=length, contenido vacio). 512 da holgura sin
+# cambiar el coste real (la salida esperada sigue siendo ~150 tokens).
+MAX_TOKENS_SALIDA = 512  # salida acotada (SPEC §7.3): ~150 tokens reales
 TEMPERATURA = 0.2
 TIMEOUT_S = 60.0
 INTERVALO_LOOP_S = 300.0  # modo A: una pasada cada 5 min
+# F27-h (orden del dueño 2026-12-01): el rate limit es POR FOTO TOMADA, no por
+# modelo — cadencia de procesamiento en fotos/minuto (0 = sin cadencia).
+FPM_DEFECTO = 2.0
 
 # Claim atomico por fila (BUG-PROD-VISION-LOCK): una fila ``procesando`` solo se
 # considera HUERFANA (y vuelve a ``pendiente``) si su claim es mas viejo que N
@@ -166,6 +172,9 @@ MAX_ETIQUETAS_CHARS = 300
 
 BASE_TOKEN_PLAN = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
 BASE_PAYG = "https://maas.qwencloudapi.com/compatible-mode/v1"
+# F27 (pedido del dueño 2026-11-30): la vision puede correr sobre OpenRouter con
+# VL baratos (google/gemma-3-4b-it) cuando DASHSCOPE_API_KEY esta vacia.
+BASE_OPENROUTER = "https://openrouter.ai/api/v1"
 ENDPOINT_CHAT = "/chat/completions"
 
 # Proveedores de OpenCode que hospedan la key del Token Plan (patron skills qwen-*).
@@ -229,13 +238,17 @@ class Clave:
     """Key resuelta. ``valor`` NUNCA se imprime ni se serializa."""
 
     valor: str = ""
-    tipo: str = "vacia"  # "token_plan" | "pay_as_you_go" | "vacia"
+    tipo: str = "vacia"  # "token_plan" | "pay_as_you_go" | "openrouter" | "vacia"
     origen: str = "ausente"
 
     @property
     def base_url(self) -> str:
-        """Base compatible-mode segun el tipo de key (SPEC D-F25-4)."""
-        return BASE_TOKEN_PLAN if self.tipo == "token_plan" else BASE_PAYG
+        """Base compatible-mode segun el tipo de key (SPEC D-F25-4, F27 OpenRouter)."""
+        if self.tipo == "token_plan":
+            return BASE_TOKEN_PLAN
+        if self.tipo == "openrouter":
+            return BASE_OPENROUTER
+        return BASE_PAYG
 
     @property
     def descripcion_segura(self) -> str:
@@ -262,6 +275,9 @@ class ConfigVision:
     bandera_stop: Path = BANDERA_STOP_DEFECTO
     timeout: float = TIMEOUT_S
     prompt: str = PROMPT_VISION
+    # F27-h (orden del dueño 2026-12-01): cadencia POR FOTO, no por modelo —
+    # maximo de fotos procesadas por minuto (0 = sin cadencia). Default 2/min.
+    fpm: float = FPM_DEFECTO
 
     @property
     def cadena(self) -> tuple[str, ...]:
@@ -397,12 +413,14 @@ def candidatos_auth_json() -> list[Path]:
 
 
 def clasificar_clave(valor: str) -> str:
-    """``token_plan`` (sk-sp-) | ``pay_as_you_go`` (sk-*) | ``vacia``."""
+    """``token_plan`` (sk-sp-) | ``openrouter`` (sk-or-) | ``pay_as_you_go`` (sk-*) | ``vacia``."""
     limpio = (valor or "").strip()
     if not limpio:
         return "vacia"
     if limpio.startswith("sk-sp-"):
         return "token_plan"
+    if limpio.startswith("sk-or-"):
+        return "openrouter"
     # Cualquier otra key no vacia se trata como pay-as-you-go (401 honesto si no
     # vale para esa base); solo sk-sp- tiene contrato ToS restringido.
     return "pay_as_you_go"
@@ -423,6 +441,17 @@ def resolver_clave(
 
     for ruta, etiqueta in ((rutas_env[0], ".env"), (rutas_env[1], "claves/.env")):
         valor = str(_leer_archivo(ruta).get("DASHSCOPE_API_KEY") or "").strip()
+        if valor:
+            return Clave(valor, clasificar_clave(valor), etiqueta)
+
+    # F27: fallback OpenRouter (sk-or-) — misma cadena env -> .env -> claves/.
+    # DashScope sigue primero: si ambos existen, gana el canonico (regla 13).
+    del_openrouter = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
+    if del_openrouter:
+        return Clave(del_openrouter, clasificar_clave(del_openrouter), "env:openrouter")
+
+    for ruta, etiqueta in ((rutas_env[0], ".env:openrouter"), (rutas_env[1], "claves/.env:openrouter")):
+        valor = str(_leer_archivo(ruta).get("OPENROUTER_API_KEY") or "").strip()
         if valor:
             return Clave(valor, clasificar_clave(valor), etiqueta)
 
@@ -461,6 +490,7 @@ def construir_config(
     modo: str | None = None,
     limite: int | None = None,
     orden: str | None = None,
+    fpm: float | None = None,
 ) -> ConfigVision:
     """Resuelve la configuracion: flags > entorno > ``.env`` > defaults.
 
@@ -510,6 +540,13 @@ def construir_config(
     stale_min_final = _entero_env(
         "AULASENSE_VISION_STALE_MIN", PROCESANDO_STALE_MIN_DEFECTO, minimo=1
     )
+    fpm_final = (
+        fpm
+        if fpm is not None
+        else float(
+            _entero_env("AULASENSE_VISION_FPM", int(FPM_DEFECTO), minimo=0)
+        )
+    )
 
     return ConfigVision(
         db_path=db_path.expanduser(),
@@ -523,6 +560,7 @@ def construir_config(
         limite=max(1, int(limite if limite is not None else LIMITE_DEFECTO)),
         orden=orden_final,
         stale_min=max(1, int(stale_min_final)),
+        fpm=max(0.0, float(fpm_final)),
         bandera_stop=bandera,
     )
 
@@ -772,6 +810,23 @@ def _marcar_estado(con: sqlite3.Connection, imagen_id: int, estado: str) -> None
     con.commit()
 
 
+def _decision_omitida(con: sqlite3.Connection, imagen_id: int) -> None:
+    """F27-j: una imagen que NUNCA se procesara (JPEG corrupto en QC local) no
+    debe quedarse en decision 'pendiente' para siempre (confundia en la galeria:
+    parecian decisiones atrasadas). 'omitido' es un valor permitido por el CHECK
+    y es la verdad: no hay decision ni la habra.
+    """
+    try:
+        con.execute(
+            "UPDATE imagenes SET decision_estado = 'omitido' "
+            "WHERE id = ? AND decision_estado = 'pendiente'",
+            (int(imagen_id),),
+        )
+        con.commit()
+    except sqlite3.OperationalError:
+        pass  # columna ausente: esquema sin migrar (la ingesta la añadirá)
+
+
 def _guardar_descripcion(
     con: sqlite3.Connection,
     imagen_id: int,
@@ -970,6 +1025,21 @@ def _espera_retry_after(respuesta: Any, defecto: float) -> float:
     return valor if 0 < valor <= MAX_ESPERA_429_S else defecto
 
 
+def _hint_contenido(cuerpo: dict) -> str:
+    """Pista corta del motivo del contenido vacío (sin secretos, truncada a 120)."""
+    error = cuerpo.get("error")
+    if isinstance(error, dict):
+        error = error.get("message") or error.get("code")
+    if error:
+        return f" ({str(error)[:120]})"
+    choices = cuerpo.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        motivo = choices[0].get("finish_reason")
+        if motivo:
+            return f" (finish_reason={motivo})"
+    return ""
+
+
 def llamar_vision(
     cfg: ConfigVision,
     clave: Clave,
@@ -992,7 +1062,15 @@ def llamar_vision(
     }
     ultimo_error = "sin intentos"
 
-    for modelo in cfg.cadena:
+    # F27: los fallbacks por defecto (qwen3.6-flash) son nombres de DashScope y
+    # NO existen en OpenRouter — con key OpenRouter se conserva el modelo
+    # configurado y 'auto' (router propio de OpenRouter), descartando los qwen*.
+    cadena_modelos = cfg.cadena
+    if clave.tipo == "openrouter":
+        propios = tuple(m for m in cfg.cadena if not m.startswith("qwen"))
+        cadena_modelos = propios if "auto" in propios else propios + ("auto",)
+
+    for modelo in cadena_modelos:
         payload = construir_payload(modelo, data_uri, cfg.prompt)
         for intento in range(len(ESPERAS_BACKOFF_S) + 1):
             espera_fija = ESPERAS_BACKOFF_S[min(intento, len(ESPERAS_BACKOFF_S) - 1)]
@@ -1021,7 +1099,9 @@ def llamar_vision(
                     break
                 texto = _texto_respuesta(cuerpo if isinstance(cuerpo, dict) else {})
                 if not texto:
-                    ultimo_error = "respuesta sin contenido"
+                    ultimo_error = "respuesta sin contenido" + _hint_contenido(
+                        cuerpo if isinstance(cuerpo, dict) else {}
+                    )
                     break
                 descripcion, etiquetas = separar_respuesta(texto)
                 tokens_in, tokens_out = _usage(cuerpo if isinstance(cuerpo, dict) else {})
@@ -1136,6 +1216,186 @@ def esperar_interrumpible(
 # ------------------------------------------------------------------------------
 # Pasada y bucle
 # ------------------------------------------------------------------------------
+def _registrar_motivo(con: sqlite3.Connection, imagen_id: int, motivo: str) -> None:
+    """F27: anota EN ``imagenes.vision_motivo`` por qué la imagen no se procesó.
+
+    La columna es F27 (``esquema.COLUMNAS_F27_IMAGENES``): si la migración aún no
+    corrió en esta BD, se ignora silenciosamente (backwards-compat exigida).
+    """
+    try:
+        con.execute(
+            "UPDATE imagenes SET vision_motivo = ? WHERE id = ?", (motivo[:200], imagen_id)
+        )
+    except sqlite3.OperationalError:
+        pass  # columna ausente: esquema sin migrar (la ingesta la añadirá)
+
+
+def _decision_clef_unica(
+    cfg: ConfigVision,
+    con: sqlite3.Connection,
+    crudo: bytes,
+    *,
+    imagen_id: int,
+    dormir: Callable[[float], None] | None = None,
+) -> bool:
+    """F27-g (orden del dueño 2026-12-01): UNA sola llamada clef POR IMAGEN, y es
+    la DECISIÓN. En la pasada de visión, ANTES de gemma, clef (con imagen y las
+    preguntas completas de decisión) decide el aula:
+
+    * ``IMAGEN_DEGRADADA`` (o la API no puede decodificar la foto) -> decisión
+      guardada, vision 'omitido' y gemma NO se llama (devuelve True).
+    * Otra etiqueta -> decisión YA guardada (el worker Clef NO la re-decidirá:
+      nunca hay una segunda llamada clef por imagen) y gemma describe la
+      evidencia (devuelve False).
+    * Fallo de la API (fail-open) -> gemma describe y la decisión queda
+      'pendiente': el worker Clef la recogerá en otra pasada (transitoria, no
+      una segunda decisión).
+
+    Devuelve True SOLO cuando la imagen no debe describirse con gemma.
+    """
+    if os.environ.get("AULASENSE_CLEF_UNICA", "1").strip().lower() in (
+        "0", "false", "no", "off"
+    ):
+        return False
+    try:
+        # Import perezoso: clef importa cliente arriba (ciclo cliente->clef).
+        from vision import clef as _clef
+    except Exception:  # noqa: BLE001 — fail-open
+        return False
+
+    try:
+        clave = _clef.clave_api()
+        if clave.tipo == "vacia":
+            return False
+        cfg_clef = _clef.construir_config(
+            db=str(cfg.db_path), datos=str(cfg.datos_dir)
+        )
+        if _clef.tope_actual(con, cfg_clef) is not None:
+            return False  # sin cupo de clef: no se bloquea la visión por esto
+        fila_dec = con.execute(
+            "SELECT decision_estado FROM imagenes WHERE id = ?", (imagen_id,)
+        ).fetchone()
+        if fila_dec and fila_dec["decision_estado"] == "hecho":
+            # F27-g/j: UNA sola llamada clef POR IMAGEN — si ya hay decisión
+            # (p. ej. re-encolada para describir), NO se re-decide: se acepta la
+            # existente y gemma describe.
+            return False
+        fila_dev = con.execute(
+            "SELECT device_id FROM imagenes WHERE id = ?", (imagen_id,)
+        ).fetchone()
+        device_id = str(fila_dev["device_id"]) if fila_dev else None
+
+        state = _clef.construir_state_con_imagen(
+            _clef.construir_state_textual(None, None), data_uri_jpeg_bytes(crudo)
+        )
+        resultado = _clef.llamar_clef(
+            cfg_clef,
+            clave.valor,
+            _clef.construir_payload(cfg_clef, state),
+            dormir=dormir,
+        )
+        _clef.registrar_uso(
+            con,
+            device_id=device_id,
+            imagen_id=imagen_id,
+            modelo=resultado.modelo or cfg_clef.modelo_clef,
+            tokens=resultado.tokens,
+            coste_usd=resultado.coste_usd,
+            exito=1 if (resultado.ok and resultado.etiqueta) else 0,
+            detalle="decision-unica",
+        )
+
+        # La API rechazó la foto ("could not decode image"): degradada LOCAL,
+        # sin gemma (que también fallaría) y sin reintento inútil (ids 29/30/55).
+        if not resultado.ok and "could not decode image" in (resultado.error or ""):
+            _clef._guardar_decision(
+                con,
+                imagen_id,
+                etiqueta="IMAGEN_DEGRADADA",
+                confianza=None,
+                modelo="local",
+                ts_ms=_clef.ahora_ms(),
+                tokens=0,
+                cubre=None,
+                calidad=0.0,
+                actividad=None,
+            )
+            _marcar_estado(con, imagen_id, "omitido")
+            _registrar_motivo(
+                con,
+                imagen_id,
+                "api no decodifica la imagen (data stream roto): degradada local",
+            )
+            log(
+                "INFO",
+                f"imagen {imagen_id}: la API no pudo decodificarla en la decisión "
+                "única; IMAGEN_DEGRADADA local (0 credits extra)",
+            )
+            return True
+
+        if resultado.ok and resultado.etiqueta:
+            _clef._guardar_decision(
+                con,
+                imagen_id,
+                etiqueta=resultado.etiqueta,
+                confianza=resultado.confianza,
+                modelo=resultado.modelo or cfg_clef.modelo_clef,
+                ts_ms=_clef.ahora_ms(),
+                tokens=resultado.tokens,
+                cubre=resultado.cubre,
+                calidad=resultado.calidad,
+                actividad=resultado.actividad,
+            )
+            if (
+                resultado.etiqueta == "IMAGEN_DEGRADADA"
+                and resultado.confianza is not None
+                and resultado.confianza < cfg_clef.umbral_degradada
+            ):
+                # F27-j (orden del dueño 2026-12-01): IMAGEN_DEGRADADA con baja
+                # confianza NO omite la foto (salian fotos buenas degradadas).
+                # La decision queda guardada tal cual (registro honesto) y gemma
+                # describe; la UI muestra descripcion + decision.
+                log(
+                    "INFO",
+                    f"imagen {imagen_id}: clef dijo IMAGEN_DEGRADADA con conf "
+                    f"{resultado.confianza:.2f} < {cfg_clef.umbral_degradada:.2f} "
+                    "(baja confianza): se acepta la foto y gemma describe",
+                )
+                return False
+            if resultado.etiqueta == "IMAGEN_DEGRADADA":
+                _marcar_estado(con, imagen_id, "omitido")
+                _registrar_motivo(
+                    con,
+                    imagen_id,
+                    "decisión única clef: imagen degradada (no pasa a gemma)",
+                )
+                log(
+                    "INFO",
+                    f"imagen {imagen_id}: decisión única clef => IMAGEN_DEGRADADA "
+                    f"(conf={resultado.confianza}); gemma NO se llama",
+                )
+                return True
+            log(
+                "INFO",
+                f"imagen {imagen_id}: decisión única clef => {resultado.etiqueta} "
+                f"(conf={resultado.confianza}); gemma describe la evidencia",
+            )
+            return False
+
+        # Fallo/refusal de la API: fail-open — gemma describe y la decisión
+        # queda 'pendiente' para el worker Clef (transitorio, no una 2ª decisión).
+        log(
+            "WARN",
+            f"imagen {imagen_id}: decisión única clef falló "
+            f"({resultado.error or 'refusal'}); la decisión queda pendiente y "
+            "gemma describe",
+        )
+        return False
+    except Exception as exc:  # noqa: BLE001 — fail-open: nunca romper la visión
+        log("WARN", f"imagen {imagen_id}: decisión única clef falló ({exc}); sigue a gemma")
+        return False
+
+
 def procesar_pasada(
     con: sqlite3.Connection,
     cfg: ConfigVision,
@@ -1228,6 +1488,16 @@ def procesar_pasada(
             )
             continue
 
+        # F27-h (orden del dueño 2026-12-01): cadencia POR FOTO TOMADA — la
+        # pasada procesa como maximo AULASENSE_VISION_FPM fotos por minuto
+        # (default 2), con parada interruptible entre foto y foto.
+        if cfg.fpm > 0:
+            if esperar_interrumpible(60.0 / cfg.fpm, cfg, dormir=dormir):
+                resumen.parada = "senal" if not cfg.bandera_stop.exists() else "bandera"
+                consumir_bandera(cfg)
+                log("INFO", "parada solicitada entre fotos (reanudable)")
+                break
+
         # Dedupe: ninguna imagen se describe dos veces (SPEC §7.3).
         if hash_imagen in hash_vistos or hash_ya_descripto(con, hash_imagen, imagen_id):
             _marcar_estado(con, imagen_id, "omitido")
@@ -1266,19 +1536,38 @@ def procesar_pasada(
 
         # Validacion LOCAL del JPEG: un frame corrupto se rechaza aqui con 0
         # Credits (el modelo devolveria HTTP 400 y consumiria cupo del tope).
+        # F27 (hallazgo 2026-11-30): 'error' es REINTETABLE y el retry FIFO hace
+        # que 20 frames corruptos devoren el cupo de CADA pasada sin dejar llegar
+        # a las pendientes validas (ids 84-99 nunca se tocaban). Un JPEG que no
+        # decodifica NI en modo tolerante es permanentemente ilegible -> 'omitido'
+        # (fuera de la cola, como las deduplicadas); el motivo queda en el log.
         ok_jpeg, motivo_jpeg = jpeg_utilizable(crudo)
         if not ok_jpeg:
-            _guardar_error(con, imagen_id, modelo=cfg.modelo, ts_ms=ahora_ms())
-            resumen.errores += 1
+            _marcar_estado(con, imagen_id, "omitido")
+            _decision_omitida(con, imagen_id)
+            _registrar_motivo(con, imagen_id, f"jpeg corrupto (QC local): {motivo_jpeg}")
             resumen.ilegibles += 1
             log(
                 "WARN",
-                f"imagen {imagen_id}: {motivo_jpeg}; marcada 'error' SIN llamar a la "
-                "API (cero Credits)",
+                f"imagen {imagen_id}: {motivo_jpeg}; marcada 'omitido' SIN llamar a la "
+                "API (cero Credits): corrupto permanente, no reintetable",
             )
             continue
 
         uri = data_uri_jpeg_bytes(crudo)
+
+        # F27-g (orden del dueño 2026-12-01): UNA sola llamada clef POR IMAGEN y
+        # ES la decisión (con imagen, preguntas completas). Si Clef declara la
+        # foto IMAGEN_DEGRADADA (o la API no puede decodificarla) -> queda
+        # decidida, vision 'omitido' y gemma NO se llama. Otra etiqueta ->
+        # decisión ya guardada y gemma describe la evidencia. Fail-open: sin
+        # key de OpenRouter, con tope agotado o ante cualquier error la imagen
+        # sigue a gemma y la decisión queda pendiente para el worker Clef.
+        if _decision_clef_unica(
+            cfg, con, crudo, imagen_id=imagen_id, dormir=dormir
+        ):
+            resumen.omitidas += 1
+            continue
 
         respuesta = llamar_vision(cfg, clave, uri, dormir=dormir)
         ts_ms = ahora_ms()
@@ -1387,7 +1676,8 @@ def ejecutar_bucle(
     log(
         "INFO",
         f"modo A daemon: intervalo={intervalo_s:.0f}s db={cfg.db_path} "
-        f"modelo={cfg.modelo} topes={cfg.max_dia}/dia {cfg.max_hora}/hora",
+        f"modelo={cfg.modelo} topes={cfg.max_dia}/dia {cfg.max_hora}/hora "
+        f"cadencia={cfg.fpm:.0f} fotos/min",
     )
     while not debe_parar(cfg):
         try:

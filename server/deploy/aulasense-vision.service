@@ -37,7 +37,12 @@ Environment=PYTHONUNBUFFERED=1
 Environment=AULASENSE_DB=/home/aulasense/aulasense-datos/aulasense.db
 Environment=AULASENSE_DATOS_DIR=/home/aulasense/aulasense-datos
 # Flag real del modo A: --loop (SPEC §7.3 / vision_describe.py:97). NO existe --daemon.
-ExecStart=/home/aulasense/venvs/aulasense/bin/python tools/vision_describe.py --loop
+# F27-h (orden del dueño 2026-12-01): el rate limit es POR FOTO TOMADA, no por
+# modelo — cadencia AULASENSE_VISION_FPM (default 2 fotos/min, leida del .env)
+# y pasada cada 30 s para que las fotos nuevas se procesen SOLAS (sin agente).
+# La key activa es OpenRouter pay-as-you-go (sk-or-, modo A legal); la guarda
+# ToS solo rechaza sk-sp- (Token Plan) en modo A.
+ExecStart=/home/aulasense/venvs/aulasense/bin/python tools/vision_describe.py --loop --intervalo 30
 Restart=on-failure
 RestartSec=30
 TimeoutStopSec=30

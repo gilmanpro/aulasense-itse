@@ -44,7 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import analizar_dataset as ad  # noqa: E402  (constantes del puente WSL)
 
 VERSION_CLEF = "f26-h3-1.0"
-UMBRAL_REVISION = 0.70        # decision_cubre < esto -> REVISION_HUMANA (SPEC §16.5)
+# F27-k3: umbral calibrado con clef-flash (calibración 24 muestras) = 0.50;
+# antes 0.70 (clef reportaba noul_cubre ~0.23 más alto).
+UMBRAL_REVISION = 0.50        # decision_cubre < esto -> REVISION_HUMANA (SPEC §16.5)
 TAXONOMIA = ["IMAGEN_DEGRADADA", "SIN_PERSONAS_VISIBLES", "CIRCULACION",
              "PERSONAS_SENTADAS", "PRESENTACION_AL_FRENTE", "AGLOMERACION_OTRA"]
 

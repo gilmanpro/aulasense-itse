@@ -175,6 +175,34 @@ menu "AulaSense Imagen (F24-c + F26)"
             El modulo NUNCA loguea este valor: solo su longitud y el destino. El sdkconfig que
             lo contiene es GITIGNORED; no pegarlo en docs, logs ni evidencias.
 
+    config AULASENSE_BOTON
+        bool "Captura manual por boton fisico (F27-i)"
+        default y
+        depends on AULASENSE_IMAGEN
+        help
+            F27-i (orden del dueño 2026-12-01): pulsar el boton fisico encola un onset
+            SINTETICO por el MISMO camino de captura que el motion (cola, gate de memoria,
+            cooldown, canal MQTT/HTTP). Uso demo: tocar el boton -> la foto sale y el
+            worker de vision del servidor la procesa automatico (cadencia 2 fotos/min).
+
+            Lectura INPUT-ONLY por polling (tarea prio 2, debounce ~60 ms): NO configura
+            ningun periferico en el pin y NO toca strapping (el muestreo de boot ya pasó
+            cuando la tarea corre). El default GPIO0 = boton BOOT onboard de la placa (el
+            unico fisico); BOOT 3 s en el arranque sigue reservado al Improv nativo, que
+            corre ANTES de esta tarea.
+
+    config AULASENSE_BOTON_GPIO
+        int "GPIO del boton de captura manual (default 0 = BOOT, input-only)"
+        range 0 48
+        default 0
+        depends on AULASENSE_BOTON
+        help
+            GPIO del pulsador, leido como INPUT con pull-up (reposo=1, pulso=0).
+            app_imagen.c falla en compilacion (#error) si el pin cae en el bus DVP 4-18
+            de la camara, 19/20 (USB nativo), 43/44 (UART0) o 26-37 (flash/PSRAM octal).
+            GPIO0 (BOOT) esta PERMITIDO a proposito: lectura input-only tras el reset,
+            sin mux de perifericos (documentado en README del parche).
+
 endmenu
 
 menu "AulaSense Provisioning (F24-d; F26 FIJO)"
@@ -292,7 +320,7 @@ menu "AulaSense OTA (F26)"
 
     config AULASENSE_FW_VERSION
         string "Version de firmware semantica propia (visible en BD/dashboard)"
-        default "f26.7"
+        default "f27.1"
         help
             Version nuestra (NO el semver del vendor): viaja en el evento FIRMWARE, en el
             retain ota (version_actual), en imagen_estado.build y en la comparacion

@@ -63,10 +63,9 @@ def _parser() -> argparse.ArgumentParser:
         prog="clef_decide.py",
         description=(
             "Worker de decision de aula Clef (SPEC 16.6): consume filas "
-            "vision_estado='hecho' AND decision_estado='pendiente' con cascada "
-            "cloudflare/clef-flash (texto) -> cloudflare/clef (imagen) si "
-            "confidence < 0.6. Taxonomia de 6 etiquetas + noul_cubre/"
-            "noul_calidad/score_actividad."
+            "vision_estado='hecho' AND decision_estado='pendiente' con UNA "
+            "decision directa de cloudflare/clef-flash sobre la imagen (F27-k3). "
+            "Taxonomia de 6 etiquetas + noul_cubre/noul_calidad/score_actividad."
         ),
         epilog=(
             "Ejemplos:\n"
@@ -110,15 +109,15 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--datos", default=None, help="directorio base de imagenes (AULASENSE_DATOS_DIR)")
     ap.add_argument("--env", default=None, help="ruta del .env de la raiz")
     ap.add_argument("--claves-env", default=None, help="ruta de claves/.env")
-    ap.add_argument("--modelo-flash", default=None, help="modelo nivel 1 (default cloudflare/clef-flash)")
-    ap.add_argument("--modelo", default=None, help="modelo de escalado (default cloudflare/clef)")
+    ap.add_argument("--modelo-flash", default=None, help="modelo del Paso 0 textual (default cloudflare/clef-flash)")
+    ap.add_argument("--modelo", default=None, help="modelo de la decision con imagen (default cloudflare/clef-flash)")
     ap.add_argument("--max-dia", type=int, default=None, help="tope diario (AULASENSE_CLEF_MAX_DIA=120)")
     ap.add_argument("--max-hora", type=int, default=None, help="tope horario (AULASENSE_CLEF_MAX_HORA=20)")
     ap.add_argument(
         "--umbral",
         type=float,
         default=None,
-        help="confidence por debajo de la cual se escala (AULASENSE_CLEF_UMBRAL_ESCALADO=0.6)",
+        help="legado: umbral de escalado (AULASENSE_CLEF_UMBRAL_ESCALADO=0.6; ya no escala)",
     )
     ap.add_argument(
         "--orden",

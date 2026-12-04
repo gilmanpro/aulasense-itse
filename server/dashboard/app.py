@@ -51,7 +51,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import (
@@ -61,7 +61,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 # --- Interfaz compartida con la ingesta (DEV A): no reinventar el contrato -----
 SERVER_DIR = Path(__file__).resolve().parents[1]
@@ -71,6 +71,7 @@ if str(SERVER_DIR) not in sys.path:
 from ingesta.esquema import (  # noqa: E402
     COLUMNAS_F25_IMAGENES,
     COLUMNAS_F26_IMAGENES,
+    COLUMNAS_F27_IMAGENES,
     COLUMNAS_F26_TELEMETRIA,
     ESQUEMA_SQL,
     EVENTOS_CONFIG,
@@ -236,7 +237,11 @@ SALUD_CONSUMO_WARN_FRAC = 0.80           # ≥ 80 % del tope -> warn
 SALUD_DISCO_WARN_PCT = 85.0
 SALUD_DISCO_CRITICO_PCT = 95.0
 SALUD_TUNEL_STALE_MS = 10 * 60_000       # tuneles_estado.json viejo -> warn
-SALUD_CUBRE_REVISION = 0.7               # decision_cubre < 0.7 -> badge REVISIÓN_HUMANA
+# decision_cubre < umbral -> badge REVISIÓN_HUMANA. F27-k3 (calibración
+# .tmp/calibracion_clefflash.md): clef-flash reporta noul_cubre ~0.23 más bajo
+# que clef; 0.70 marcaba el 95,8 % de las fotos, 0.50 devuelve la tasa al punto
+# histórico (~60-67 %). Override por .env: AULASENSE_CLEF_NOUL_CUBRE_MIN.
+SALUD_CUBRE_REVISION = 0.50
 ARCHIVO_TUNELES = "tuneles_estado.json"  # hook F26-b: lo escribe el verbo salud
 # Tipos de evento config (SPEC §16.4) que alimentan la cámara/gate y el OTA.
 CFG_TIPOS_CAMARA = (
@@ -452,6 +457,11 @@ def _migrar_f26_respaldo(con: sqlite3.Connection) -> bool:
         if existe_img:
             existentes = {fila[1] for fila in con.execute("PRAGMA table_info(imagenes)")}
             for nombre, ddl in COLUMNAS_F26_IMAGENES:
+                if nombre in existentes:
+                    continue
+                con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+            # F27: motivo de las imágenes NO procesadas (vision_motivo).
+            for nombre, ddl in COLUMNAS_F27_IMAGENES:
                 if nombre in existentes:
                     continue
                 con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
@@ -973,6 +983,36 @@ class Credenciales(BaseModel):
     password: str = Field(default="", max_length=256)
 
 
+LIMITE_CUERPO_LOGIN_B = 4096  # tope duro del cuerpo, JSON o form (§9.2)
+
+
+async def _credenciales_de_peticion(request: Request) -> tuple[Credenciales, bool] | None:
+    """Cuerpo de POST /login: JSON (fetch de login.html) o form-urlencoded
+    (submit nativo del form cuando el JS no corre — hallazgo 2026-11-30: el
+    navegador enviaba urlencoded y el endpoint 422 con el JSON crudo en pantalla).
+    Devuelve (credenciales, es_form) o None si el cuerpo no es procesable (→ 422)."""
+    tipo = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    cuerpo = await request.body()
+    if len(cuerpo) > LIMITE_CUERPO_LOGIN_B:
+        return None
+    if tipo == "application/x-www-form-urlencoded":
+        datos = dict(parse_qsl(cuerpo.decode("utf-8", "replace"), keep_blank_values=True))
+        return (
+            Credenciales(username=datos.get("username", ""), password=datos.get("password", "")),
+            True,
+        )
+    try:
+        datos = json.loads(cuerpo) if cuerpo else {}
+    except ValueError:
+        return None
+    if not isinstance(datos, dict):
+        return None
+    try:
+        return Credenciales.model_validate(datos), False
+    except ValidationError:
+        return None
+
+
 @app.get("/login", include_in_schema=False)
 def login_pagina() -> FileResponse:
     """Página de login text-only (sin datos del sistema, SPEC §9.2)."""
@@ -982,10 +1022,38 @@ def login_pagina() -> FileResponse:
 
 
 @app.post("/login")
-async def login_credenciales(credenciales: Credenciales, request: Request) -> Response:
-    """Login JSON: 200 + cookie, 401 genérico, 429 + Retry-After si hay lockout."""
-    if not _origen_permitido(request.headers.get("origin")):
-        return _respuesta_403("Origin no permitido")
+async def login_credenciales(request: Request) -> Response:
+    """Login JSON o form nativo sin JS: 200/303 + cookie, 401 genérico,
+    422 cuerpo no procesable, 429 + Retry-After si hay lockout."""
+    origen = request.headers.get("origin")
+    if not _origen_permitido(origen):
+        sec_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        # F27 (hallazgo 2026-12-01, REPRODUCIDO con agent-browser): el propio
+        # login.html declara <meta referrer no-referrer> y Chrome responde a un
+        # submit NATIVO del form (sin JS) con Origin: null y SIN Sec-Fetch-*
+        # (el fetch del JS manda el origin real, ya en la allowlist). Se acepta
+        # Origin null SOLO sin metadata o con same-origin: un atacante cross-site
+        # (iframe sandbox) declara sec-fetch-site=cross-site => sigue 403.
+        # Riesgo residual aceptado: login-CSRF sin cambios de estado, un solo
+        # admin y lockout progresivo activo (SPEC §9.2).
+        if (origen or "").strip().lower() == "null" and sec_site in ("", "same-origin"):
+            LOG.info("Login con Origin null (submit nativo / referrer no-referrer): permitido")
+        else:
+            LOG.warning(
+                "Login rechazado por Origin: %r (sec-fetch-site=%r, ua=%.80r)",
+                origen,
+                sec_site,
+                request.headers.get("user-agent") or "",
+            )
+            return _respuesta_403("Origin no permitido")
+    parseo = await _credenciales_de_peticion(request)
+    if parseo is None:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "cuerpo no procesable"},
+            headers=auth.CABECERAS_AUTH,
+        )
+    credenciales, es_form = parseo
     ip = _ip_cliente(request)
     usuario = (credenciales.username or "").strip()
     resultado = await asyncio.to_thread(
@@ -997,8 +1065,17 @@ async def login_credenciales(credenciales: Credenciales, request: Request) -> Re
     )
     estado = resultado.get("estado")
     if estado == "bloqueado":
+        restante_ms = int(resultado["restante_ms"])
+        retry_after = str(auth.segundos_retry_after(restante_ms))
+        if es_form:
+            # Submit nativo: volver al formulario (el lockout sigue vigente en el server).
+            respuesta: Response = RedirectResponse("/login", status_code=303)
+            respuesta.headers["Retry-After"] = retry_after
+            for clave, valor in auth.CABECERAS_AUTH.items():
+                respuesta.headers.setdefault(clave, valor)
+            return respuesta
         cabeceras = dict(auth.CABECERAS_AUTH)
-        cabeceras["Retry-After"] = str(auth.segundos_retry_after(int(resultado["restante_ms"])))
+        cabeceras["Retry-After"] = retry_after
         return JSONResponse(
             status_code=429,
             content={"detail": "demasiados intentos fallidos; reintenta más tarde"},
@@ -1006,16 +1083,22 @@ async def login_credenciales(credenciales: Credenciales, request: Request) -> Re
         )
     if estado != "ok":
         # 401 GENÉRICO: mismo cuerpo/tiempo para usuario inexistente y password mala.
+        if es_form:
+            return RedirectResponse("/login", status_code=303, headers=auth.CABECERAS_AUTH)
         return JSONResponse(
             status_code=401,
             content={"detail": "credenciales inválidas"},
             headers=auth.CABECERAS_AUTH,
         )
-    respuesta = JSONResponse(
-        status_code=200,
-        content={"ok": True, "usuario": resultado["usuario"]},
-        headers=auth.CABECERAS_AUTH,
-    )
+    if es_form:
+        # Submit nativo sin JS: 303 al dashboard ya con la cookie de sesión.
+        respuesta: Response = RedirectResponse("/", status_code=303, headers=auth.CABECERAS_AUTH)
+    else:
+        respuesta = JSONResponse(
+            status_code=200,
+            content={"ok": True, "usuario": resultado["usuario"]},
+            headers=auth.CABECERAS_AUTH,
+        )
     # Flags exactas de §9.2: HttpOnly, SameSite=Lax, Path=/, Max-Age=43200.
     # ``Secure``: OFF por defecto con JUSTIFICACION — http en loopback (localhost
     # es secure context para el navegador). ACTIVAR con
@@ -1274,6 +1357,15 @@ def _env_int(nombre: str, defecto: int) -> int:
         return defecto
 
 
+def _env_float(nombre: str, defecto: float) -> float:
+    """Flotante de entorno tolerante acotado a [0, 1] (umbrales de badge)."""
+    crudo = (auth.valor_env(nombre, "") or "").strip()
+    try:
+        return max(0.0, min(1.0, float(crudo))) if crudo else defecto
+    except ValueError:
+        return defecto
+
+
 def _leer_retains(con: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """``estado_sistema.detalle`` JSON ``{sufijo: {device: payload}}`` (a1).
 
@@ -1393,11 +1485,25 @@ def _conteos_cola(
     return conteos
 
 
-def _check_cola(con: sqlite3.Connection, conteos: dict[str, int] | None) -> tuple[str, str | None]:
-    """(estado, detalle) de una cola: pendiente>0 warn; error>20% lote critico."""
+def _check_cola(
+    con: sqlite3.Connection,
+    conteos: dict[str, int] | None,
+    *,
+    omitidas_vision: int = 0,
+) -> tuple[str, str | None]:
+    """(estado, detalle) de una cola: pendiente>0 warn; error>20% lote critico.
+
+    ``omitidas_vision`` (cola DECISIÓN, hallazgo 2026-11-30): una imagen con
+    ``vision_estado='omitido'`` (JPEG corrupto permanente) NUNCA será descrita
+    ni decidida — contarla como "pendiente" de Clef es una alarma eterna. Las
+    omitidas son subconjunto de decision-pendiente por construcción (el worker
+    jamás las reclama), así que se restan de los pendientes efectivos.
+    """
     if conteos is None:
         return "sin-dato", "columna F26 aún no migrada (F26-a1)"
     pendientes = conteos.get("pendiente", 0) + conteos.get("procesando", 0)
+    if omitidas_vision:
+        pendientes = max(0, pendientes - omitidas_vision)
     errores = conteos.get("error", 0)
     lote = (
         conteos.get("hecho", 0)
@@ -1477,8 +1583,15 @@ def _lectura_tuneles(ahora: int) -> dict[str, Any]:
         base["estado"] = "critico"
         base["motivo"] = "state != running: " + ", ".join(str(c) for c in caidos)[:120]
     elif base["edad_ms"] is not None and base["edad_ms"] > SALUD_TUNEL_STALE_MS:
-        base["estado"] = "warn"
-        base["motivo"] = "estado de túneles stale (>10 min)"
+        # Hallazgo 2026-11-30: wsl-port escribe el fichero SOLO en cambio de estado;
+        # túneles estables por dias dejan el ts viejo SIN que nada este caido (la
+        # frescura REAL la prueban las sondas HTTP publicas del verbo salud del ps1).
+        # Viejo + todo running = info, no warn (no dispara estado_global warn).
+        base["estado"] = "info"
+        base["motivo"] = (
+            "estado stale (>10 min; wsl-port escribe solo en cambio; "
+            "tuneles running y sondas publicas activas)"
+        )
     else:
         base["estado"] = "verde"
     return base
@@ -1730,7 +1843,10 @@ def api_salud() -> dict[str, Any]:
         est, det = _check_cola(con, conteos_vision)
         checks.append(_check("cola_vision", "Cola visión", est, conteos_vision, det))
         conteos_decision = _conteos_cola(con, "decision_estado")
-        est_d, det_d = _check_cola(con, conteos_decision)
+        est_d, det_d = _check_cola(
+            con, conteos_decision,
+            omitidas_vision=(conteos_vision or {}).get("omitido", 0),
+        )
         checks.append(_check("cola_decision", "Cola decisión (Clef)", est_d,
                              conteos_decision, det_d))
 
@@ -1807,6 +1923,7 @@ def api_salud() -> dict[str, Any]:
         }
 
         decision_aula: dict[str, Any] = {"disponible": False}
+        cubre_revision = _env_float("AULASENSE_CLEF_NOUL_CUBRE_MIN", SALUD_CUBRE_REVISION)
         if conteos_decision is not None:
             por_etiqueta = {
                 str(f["decision_etiqueta"]): int(f["n"])
@@ -1820,7 +1937,7 @@ def api_salud() -> dict[str, Any]:
                 con.execute(
                     "SELECT COUNT(*) FROM imagenes WHERE decision_estado = 'hecho' "
                     "AND decision_cubre IS NOT NULL AND decision_cubre < ?",
-                    (SALUD_CUBRE_REVISION,),
+                    (cubre_revision,),
                 ).fetchone()[0]
                 or 0
             )
@@ -1833,10 +1950,10 @@ def api_salud() -> dict[str, Any]:
                     "decision_cubre": f["decision_cubre"],
                     "decision_modelo": f["decision_modelo"],
                     "ts_ms": f["decision_ts_ms"],
-                    # badge derivado (SPEC §16.5): cubre < 0.7, NO un estado nuevo
+                    # badge derivado (SPEC §16.5): cubre < umbral, NO un estado nuevo
                     "revision": (
                         f["decision_cubre"] is not None
-                        and float(f["decision_cubre"]) < SALUD_CUBRE_REVISION
+                        and float(f["decision_cubre"]) < cubre_revision
                     ),
                 }
                 for f in con.execute(
@@ -2446,12 +2563,28 @@ def api_imagenes(
         condiciones.append("ts_ms <= ?")
         params.append(int(hasta))
     if busqueda:
-        patron = f"%{_escapar_like(busqueda)}%"
-        condiciones.append(
-            "(lower(COALESCE(descripcion, '')) LIKE lower(?) ESCAPE '\\' "
-            "OR lower(COALESCE(etiquetas, '')) LIKE lower(?) ESCAPE '\\')"
-        )
-        params.extend((patron, patron))
+        # F27: expansión semántica opt-in (AULASENSE_BUSCAR_EXPANDIR=1) — clef-flash
+        # amplía la frase a términos del dominio aula. Sin key, con tope o ante
+        # cualquier error la búsqueda queda EXACTAMENTE igual (regla 13, fail-open).
+        terminos_extra: tuple[str, ...] = ()
+        if os.environ.get("AULASENSE_BUSCAR_EXPANDIR", "").strip().lower() in (
+            "1", "true", "yes", "on"
+        ):
+            try:
+                from vision import clef_busqueda  # lazy: requests es opcional aquí
+
+                terminos_extra = clef_busqueda.expandir_consulta(busqueda).terminos
+            except Exception:  # noqa: BLE001 — la búsqueda NUNCA se rompe por IA
+                terminos_extra = ()
+        grupos_like: list[str] = []
+        for termino in (busqueda, *terminos_extra):
+            patron = f"%{_escapar_like(termino)}%"
+            grupos_like.append(
+                "(lower(COALESCE(descripcion, '')) LIKE lower(?) ESCAPE '\\' "
+                "OR lower(COALESCE(etiquetas, '')) LIKE lower(?) ESCAPE '\\')"
+            )
+            params.extend((patron, patron))
+        condiciones.append("(" + " OR ".join(grupos_like) + ")")
     if canal_filtro:
         condiciones.append("canal = ?")
         params.append(canal_filtro)
@@ -2510,6 +2643,139 @@ def _resolver_foto(ruta_relativa: str) -> Path | None:
     if not candidata.is_relative_to(base):
         return None  # cualquier escape se trata igual que "no existe": 404 sin pista
     return candidata
+
+
+UMBRAL_REVISION_HUMANA = 0.7  # decision_cubre < esto => REVISIÓN_HUMANA (SPEC §16.5)
+
+
+@app.get("/api/imagenes/estadisticas")
+def api_imagenes_estadisticas() -> dict[str, Any]:
+    """F27-c: estadísticas agregadas de la galería de imágenes (tablas/KPIs).
+
+    Todo SOLO lectura; los agregados de coste salen de ``vision_uso``/``clef_uso``
+    (auditoría de los workers). Los bloques F26 ausentes se reportan honestos.
+    """
+    con = _conectar()
+    try:
+        columnas = _columnas_de(con, "imagenes")
+        if "vision_estado" not in columnas:
+            return {"disponible": False, "motivo": "esquema F25 no migrado"}
+        stats: dict[str, Any] = {"disponible": True}
+        stats["total"] = int(con.execute("SELECT COUNT(*) FROM imagenes").fetchone()[0])
+        stats["por_vision_estado"] = {
+            str(fila[0]): int(fila[1])
+            for fila in con.execute(
+                "SELECT COALESCE(vision_estado, 'sin-estado'), COUNT(*) "
+                "FROM imagenes GROUP BY vision_estado"
+            )
+        }
+        if "vision_motivo" in columnas:
+            # F27: por qué NO se procesaron (solo aplica a omitidas).
+            stats["omitidas_por_motivo"] = {
+                str(fila[0]): int(fila[1])
+                for fila in con.execute(
+                    "SELECT COALESCE(vision_motivo, 'sin motivo registrado'), COUNT(*) "
+                    "FROM imagenes WHERE vision_estado = 'omitido' "
+                    "GROUP BY vision_motivo ORDER BY COUNT(*) DESC"
+                )
+            }
+        if "decision_estado" in columnas:
+            stats["por_decision_estado"] = {
+                str(fila[0]): int(fila[1])
+                for fila in con.execute(
+                    "SELECT COALESCE(decision_estado, 'sin-estado'), COUNT(*) "
+                    "FROM imagenes GROUP BY decision_estado"
+                )
+            }
+            stats["por_etiqueta"] = {
+                str(fila[0]): int(fila[1])
+                for fila in con.execute(
+                    "SELECT COALESCE(decision_etiqueta, '(sin decisión)'), COUNT(*) "
+                    "FROM imagenes GROUP BY decision_etiqueta ORDER BY COUNT(*) DESC"
+                )
+            }
+            stats["revision_humana"] = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM imagenes "
+                    "WHERE decision_cubre IS NOT NULL AND decision_cubre < ?",
+                    (UMBRAL_REVISION_HUMANA,),
+                ).fetchone()[0]
+            )
+            if "decision_modelo" in columnas:
+                stats["modelos_decision"] = {
+                    str(fila[0]): int(fila[1])
+                    for fila in con.execute(
+                        "SELECT COALESCE(decision_modelo, '(sin decisión)'), COUNT(*) "
+                        "FROM imagenes WHERE decision_etiqueta IS NOT NULL "
+                        "GROUP BY decision_modelo"
+                    )
+                }
+        if "vision_modelo" in columnas:
+            stats["modelos_vision"] = {
+                str(fila[0]): {"n": int(fila[1]), "tokens": int(fila[2] or 0)}
+                for fila in con.execute(
+                    "SELECT COALESCE(vision_modelo, '(sin descripción)'), COUNT(*), "
+                    "SUM(vision_tokens) FROM imagenes "
+                    "WHERE vision_modelo IS NOT NULL GROUP BY vision_modelo"
+                )
+            }
+        if _columnas_de(con, "vision_uso") is not None:
+            fila = con.execute(
+                "SELECT COUNT(*), COALESCE(SUM(tokens_in + tokens_out), 0) FROM vision_uso"
+            ).fetchone()
+            stats["vision_uso_total"] = {"llamadas": int(fila[0]), "tokens": int(fila[1])}
+        if _columnas_de(con, "clef_uso") is not None:
+            stats["clef_uso_total"] = {
+                str(fila[0]): {
+                    "llamadas": int(fila[1]),
+                    "tokens": int(fila[2] or 0),
+                    "coste_usd": float(fila[3] or 0.0),
+                }
+                for fila in con.execute(
+                    "SELECT COALESCE(modelo, '(sin modelo)'), COUNT(*), "
+                    "SUM(tokens), SUM(coste_usd) FROM clef_uso GROUP BY modelo"
+                )
+            }
+        return stats
+    finally:
+        con.close()
+
+
+@app.get("/api/imagenes/registros")
+def api_imagenes_registros(limite: int | None = None) -> dict[str, Any]:
+    """F27-c: registros tabulares de imágenes con modelo/tokens/decisión por fila.
+
+    Sin rutas de archivo (SPEC §9.1) y sin binarios: solo metadata de auditoría.
+    ``revision_humana`` se calcula (decision_cubre < 0.7), no se almacena.
+    """
+    lim = min(5000, max(1, int(limite) if limite is not None else 200))
+    con = _conectar()
+    try:
+        columnas = _columnas_de(con, "imagenes")
+        querer = [
+            "id", "device_id", "ts_ms", "canal", "vision_estado", "vision_modelo",
+            "vision_tokens", "origen", "imagen_purgada", "vision_motivo",
+        ]
+        seleccion = [c for c in querer if c in columnas]
+        con_decision = "decision_estado" in columnas
+        if con_decision:
+            seleccion += [
+                c for c in (
+                    "decision_estado", "decision_etiqueta", "decision_confianza",
+                    "decision_cubre", "decision_modelo",
+                ) if c in columnas
+            ]
+        filas = _filas(
+            con,
+            f"SELECT {', '.join(seleccion)} FROM imagenes ORDER BY id DESC LIMIT ?",
+            (lim,),
+        )
+        for fila in filas:
+            cubre = fila.get("decision_cubre")
+            fila["revision_humana"] = cubre is not None and float(cubre) < UMBRAL_REVISION_HUMANA
+        return {"limite": lim, "decision": con_decision, "filas": filas}
+    finally:
+        con.close()
 
 
 @app.get("/api/imagenes/{imagen_id}/foto")

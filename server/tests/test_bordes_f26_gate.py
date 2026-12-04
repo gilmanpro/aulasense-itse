@@ -228,23 +228,20 @@ def test_image_sha256_formas_hostiles(sha, espera_valido, motivo):
 
 
 # ==============================================================================
-# (f) Clef: refusal + escalado que falla (combinaciones que la suite base no cruzaba)
+# (f) Clef F27-c: decisión DIRECTA (sin cascada flash — orden del dueño 2026-12-01)
 # ==============================================================================
 
 
-def test_clef_refusal_flash_y_escalado_error_api_falla_honesto(tmp_path, monkeypatch):
-    """flash REFUSA + escalado agota backoff con 5xx → fail-closed 'error' y
-    auditoría con exito=0 / detalle 'escalado_fallo' (clef.py:946-957, 1163-1181)."""
+def test_clef_refusal_directo_falla_honesto(tmp_path, monkeypatch):
+    """F27-c: la llamada directa REFUSA → fail-closed 'error', auditoría
+    exito=0 / detalle 'refusal'. Ya no hay escalado que conserve nada."""
     db = _crear_db(tmp_path)
     cfg = _cfg(tmp_path, db)
     imagen = _imagen(db, tmp_path, hash_sha256="ref-err")
-    post = FakePost(
-        FakeResp(200, respuestas_clef(refusal=True)),
-        *[FakeResp(503, text="caido")] * 3,  # 1 intento + 2 reintentos de backoff
-    )
+    post = FakePost(FakeResp(200, respuestas_clef(refusal=True)))
     monkeypatch.setattr(clef.requests, "post", post)
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
-    assert len(post.llamadas) == 4 and resumen.escaladas == 1
+    assert len(post.llamadas) == 1 and resumen.escaladas == 0
     assert resumen.errores == 1 and resumen.hechas == 0
     assert _fila(db, imagen)["decision_estado"] == "error"
     con = sqlite3.connect(db)
@@ -252,34 +249,25 @@ def test_clef_refusal_flash_y_escalado_error_api_falla_honesto(tmp_path, monkeyp
         "SELECT exito, detalle FROM clef_uso ORDER BY id DESC LIMIT 1"
     ).fetchone()
     con.close()
-    assert exito == 0 and detalle == "escalado_fallo"
+    assert exito == 0 and detalle == "refusal"
 
 
-def test_clef_baja_conf_escalado_refusal_conserva_flash_y_auditoria_refusal(
-    tmp_path, monkeypatch
-):
-    """flash baja confianza + escalado REFUSA → se conserva la etiqueta flash
-    (hecho) y la auditoría conserva la CAUSA: 'escalado_refusal' (antes
-    clef.py:1150-1154 la aplastaba a 'escalado_fallo'; GATE-F26-M1, corregido)."""
+def test_clef_baja_confianza_directa_sin_segunda_llamada(tmp_path, monkeypatch):
+    """F27-c: confianza baja NO dispara una segunda llamada (la cascada flash
+    se ELIMINÓ por orden del dueño): la decisión es la de la única llamada
+    directa con imagen, con badge de revisión por cubre bajo."""
     db = _crear_db(tmp_path)
     cfg = _cfg(tmp_path, db)
     imagen = _imagen(db, tmp_path, hash_sha256="conf-ref")
-    post = FakePost(
-        FakeResp(200, respuestas_clef(confidence=0.42)),
-        FakeResp(200, respuestas_clef(refusal=True)),
-    )
+    post = FakePost(FakeResp(200, respuestas_clef(confidence=0.42)))
     monkeypatch.setattr(clef.requests, "post", post)
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
     fila = _fila(db, imagen)
-    assert resumen.escaladas == 1 and resumen.hechas == 1
+    assert resumen.escaladas == 0 and resumen.hechas == 1
+    assert len(post.llamadas) == 1  # SIN segunda llamada: sin cascada
     assert fila["decision_estado"] == "hecho"
-    assert fila["decision_etiqueta"] == "PERSONAS_SENTADAS"  # la del flash
+    assert fila["decision_etiqueta"] == "PERSONAS_SENTADAS"
     assert fila["decision_modelo"] == "cloudflare/clef-flash"
-    con = sqlite3.connect(db)
-    detalle = con.execute("SELECT detalle FROM clef_uso ORDER BY id DESC LIMIT 1").fetchone()[0]
-    con.close()
-    # la auditoría distingue refusal del escalado vs fallo de API del escalado:
-    assert detalle == "escalado_refusal"
 
 
 # ==============================================================================

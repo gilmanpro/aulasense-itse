@@ -64,6 +64,12 @@ function hace(ms) {
 
 function obtener(url) {
   return fetch(url, { headers: { Accept: "application/json" } }).then((respuesta) => {
+    /* F27-j: sesión expirada (2 h idle / 12 h absolutas) => 401 en TODOS los
+     * fetch y la página se quedaba vacía sin explicación. Manda al login. */
+    if (respuesta.status === 401) {
+      window.location.href = "/login";
+      throw new Error("sesión expirada: redirigiendo al login");
+    }
     if (!respuesta.ok) throw new Error(`${url} → HTTP ${respuesta.status}`);
     return respuesta.json();
   });
@@ -901,7 +907,17 @@ function bloqueDescripcion(fila) {
   const estadoVision = String(fila.vision_estado || "pendiente");
   const descripcion = (fila.descripcion === null || fila.descripcion === undefined)
     ? "" : String(fila.descripcion).trim();
-  if (estadoVision === "pendiente" || estadoVision === "procesando") {
+  // F27-j (umbral de degradación): la decisión IMAGEN_DEGRADADA solo omite la
+  // descripción si NO hay descripción (vision omitido). Con conf < umbral la
+  // foto SÍ se describió con gemma y la decisión quedó guardada como la dio el
+  // modelo: se muestran ambas cosas (descripcion + badge de decisión).
+  const degradada = String(fila.decision_etiqueta || "") === "IMAGEN_DEGRADADA";
+  if (degradada && !descripcion && estadoVision !== "pendiente" && estadoVision !== "procesando") {
+    caja.appendChild(el(
+      "p", "text-[0.7rem] text-slate-500 italic",
+      "imagen degradada — no se analiza con gemma (sin descripción IA)",
+    ));
+  } else if (estadoVision === "pendiente" || estadoVision === "procesando") {
     // Placeholder honesto: la IA todavía no ha descrito esta imagen.
     caja.appendChild(el("p", "text-[0.7rem] text-slate-500 italic", "descripción pendiente"));
   } else if (descripcion) {
@@ -932,10 +948,10 @@ function bloqueDecisionAula(fila) {
     ? ` · actividad ${String(fila.decision_actividad)}` : "";
   caja.appendChild(el("p", "text-[0.7rem] text-slate-200",
     `Decisión de aula: ${etiqueta}${confianza}${actividad}`));
-  // badge derivado (SPEC §16.5): decision_cubre < 0.7, NO un estado nuevo.
+  // badge derivado (SPEC §16.5): decision_cubre < 0.5 (umbral AULASENSE_CLEF_NOUL_CUBRE_MIN), NO un estado nuevo.
   const cubre = (fila.decision_cubre === null || fila.decision_cubre === undefined)
     ? null : Number(fila.decision_cubre);
-  if (cubre !== null && Number.isFinite(cubre) && cubre < 0.7) {
+  if (cubre !== null && Number.isFinite(cubre) && cubre < 0.5) {
     const linea = el("div", "flex flex-wrap gap-1 pt-0.5");
     const badge = el("span", "rounded px-1.5 py-0.5 text-[0.62rem] font-semibold",
       "REVISIÓN_HUMANA");
@@ -1043,6 +1059,98 @@ function cargarGaleria() {
       info.textContent = "no se pudo cargar la galería";
       console.warn("Galería:", error.message);
     });
+  cargarEstadisticasImagenes();
+  cargarRegistrosImagenes();
+}
+
+/* ------------- F27-c: estadísticas y registros de imágenes --------------- */
+function cargarEstadisticasImagenes() {
+  const kpis = document.getElementById("img-estadisticas-kpis");
+  if (!kpis) return;
+  obtener("/api/imagenes/estadisticas")
+    .then((datos) => {
+      kpis.replaceChildren();
+      const chips = document.getElementById("img-estadisticas-etiquetas");
+      const coste = document.getElementById("img-estadisticas-coste");
+      chips.replaceChildren();
+      coste.replaceChildren();
+      if (!datos.disponible) {
+        kpis.appendChild(el("p", "text-sm text-slate-400", datos.motivo || "sin datos"));
+        return;
+      }
+      const pv = datos.por_vision_estado || {};
+      const pd = datos.por_decision_estado || {};
+      kpis.appendChild(celdaKpi("Total imágenes", fmtNum(datos.total, 0)));
+      kpis.appendChild(celdaKpi("Descritas (visión)", fmtNum(pv.hecho || 0, 0)));
+      kpis.appendChild(celdaKpi("Omitidas (corruptas)", fmtNum(pv.omitido || 0, 0)));
+      kpis.appendChild(celdaKpi("Decididas (Clef)", fmtNum(pd.hecho || 0, 0)));
+      kpis.appendChild(celdaKpi("Revisión humana", fmtNum(datos.revision_humana || 0, 0)));
+      Object.entries(datos.por_etiqueta || {}).forEach(([etiqueta, n]) => {
+        chips.appendChild(el("span", "chip-etiqueta", `${etiqueta}: ${fmtNum(n, 0)}`));
+      });
+      // F27: por qué no se procesaron las omitidas (registro de corruptas/degradadas).
+      const omitidas = document.getElementById("img-estadisticas-omitidas");
+      if (omitidas) {
+        omitidas.replaceChildren();
+        const porMotivo = datos.omitidas_por_motivo || {};
+        const total = Object.values(porMotivo).reduce((a, b) => a + b, 0);
+        if (total > 0) {
+          omitidas.appendChild(el("div", "text-slate-300",
+            `NO procesadas (${fmtNum(total, 0)}):`));
+          Object.entries(porMotivo).forEach(([motivo, n]) => {
+            omitidas.appendChild(el("div", "", `· ${motivo}: ${fmtNum(n, 0)}`));
+          });
+        }
+      }
+      Object.entries(datos.modelos_vision || {}).forEach(([modelo, v]) => {
+        coste.appendChild(el("div", "", `visión ${modelo}: ${fmtNum(v.n, 0)} imagen(es) · ${fmtNum(v.tokens, 0)} tokens`));
+      });
+      Object.entries(datos.clef_uso_total || {}).forEach(([modelo, v]) => {
+        // F27-d: clef-flash ya no se usa en producción — lo que aparece en la
+        // auditoría es gasto HISTÓRICO acumulado (no se falsifica, regla 10).
+        const etiqueta = modelo.includes("flash") ? `${modelo} (histórico)` : modelo;
+        coste.appendChild(el("div", "", `clef ${etiqueta}: ${fmtNum(v.llamadas, 0)} llamadas · ${fmtNum(v.tokens, 0)} tokens · $${fmtNum(v.coste_usd, 5)}`));
+      });
+      const vu = datos.vision_uso_total;
+      if (vu) {
+        coste.appendChild(el("div", "", `vision_uso: ${fmtNum(vu.llamadas, 0)} llamadas · ${fmtNum(vu.tokens, 0)} tokens`));
+      }
+    })
+    .catch((error) => console.warn("Estadísticas imágenes:", error.message));
+}
+
+function cargarRegistrosImagenes() {
+  const cuerpo = document.querySelector("#tabla-img-registros tbody");
+  if (!cuerpo) return;
+  obtener("/api/imagenes/registros?limite=200")
+    .then((datos) => {
+      cuerpo.replaceChildren();
+      (datos.filas || []).forEach((fila) => {
+        const tr = document.createElement("tr");
+        const celdas = [
+          fila.id,
+          fmtMs(fila.ts_ms),
+          fila.canal || "—",
+          fila.vision_estado || "—",
+          fila.vision_motivo || (fila.vision_estado === "omitido" ? "sin motivo registrado" : ""),
+          fila.vision_modelo || "—",
+          fila.vision_tokens != null ? fmtNum(fila.vision_tokens, 0) : "—",
+          fila.decision_estado || "—",
+          fila.decision_etiqueta || "—",
+          fila.decision_confianza != null ? fmtNum(fila.decision_confianza, 2) : "—",
+          fila.decision_modelo || "—",
+          fila.revision_humana ? "REVISIÓN" : "—",
+          fila.origen || "—",
+        ];
+        celdas.forEach((valor) => {
+          const td = document.createElement("td");
+          td.textContent = valor; // CERO innerHTML: XSS-safe (AGENTS regla XSS)
+          tr.appendChild(td);
+        });
+        cuerpo.appendChild(tr);
+      });
+    })
+    .catch((error) => console.warn("Registros imágenes:", error.message));
 }
 
 // Chips de filtro (canal excluyente + con_ia) y debounce de la búsqueda.
@@ -1125,6 +1233,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("galeria-recargar").addEventListener("click", cargarGaleria);
+  const recargarStats = document.getElementById("img-estadisticas-recargar");
+  if (recargarStats) recargarStats.addEventListener("click", cargarEstadisticasImagenes);
   document.getElementById("galeria-device").addEventListener("keydown", (evento) => {
     if (evento.key === "Enter") cargarGaleria();
   });

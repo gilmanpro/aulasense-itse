@@ -43,27 +43,72 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <header class="border-b border-slate-800 px-4 py-3 flex flex-wrap items-center gap-3">
     <h1 class="text-xl font-semibold tracking-tight">AulaSense</h1>
-    <span class="text-xs text-slate-400">sensing de movimiento por Wi-Fi CSI · ESP32-S3 · edge</span>
-    <span class="ml-auto text-xs" id="ws-badge">WS: conectando…</span>
+    <span class="text-xs text-slate-400"
+          title="El detector es una red neuronal de 529 parámetros que corre entera dentro del ESP32-S3 sobre las ondas Wi-Fi (CSI) y decide cada 250 ms. Sin micrófono, sin radar: el CSI crudo nunca sale del chip — por MQTT solo viajan eventos ya decididos.">
+      sensing de movimiento por Wi-Fi CSI · ESP32-S3 · edge</span>
+    <span class="ml-auto text-xs" id="ws-badge"
+          title="WebSocket en vivo: los eventos llegan a esta pantalla en ~2 s. Si queda en 'desconectado', solo verás datos históricos (recarga para reconectar).">WS: conectando…</span>
     <button id="btn-salir" type="button"
             class="rounded bg-slate-800 hover:bg-slate-700 px-3 py-1 text-xs"
-            title="cerrar la sesión del dashboard">Salir</button>
+            title="Cerrar la sesión (la cookie se invalida en el servidor y en el navegador)">Salir</button>
   </header>
 
   <!-- REGLA 11: badge honesto permanente y visible -->
   <div class="bg-amber-900/60 border-y border-amber-700 text-amber-100 px-4 py-2 text-sm font-medium"
-       role="note" id="badge-honesto">
+       role="note" id="badge-honesto"
+       title="El detector responde a perturbaciones del canal Wi-Fi: detecta MOVIMIENTO, no presencia. Una sala en idle puede estar llena de gente quieta — el sistema no afirma lo contrario.">
     movimiento/ocupación dinámica — idle NO significa sala vacía
   </div>
 
   <nav class="px-4 py-3 flex flex-wrap gap-2" id="pestanas">
-    <button data-tab="monitoreo" class="pestana-activa rounded-lg px-3 py-1.5 text-sm">Monitoreo</button>
-    <button data-tab="reportes" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700">Reportes</button>
-    <button data-tab="validacion" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700">Validación</button>
-    <button data-tab="galeria" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700">Galería</button>
+    <button data-tab="monitoreo" class="pestana-activa rounded-lg px-3 py-1.5 text-sm"
+            title="Vista en vivo: score de movimiento en tiempo real (~2 s vía WebSocket), dispositivos y eventos recientes.">Monitoreo</button>
+    <button data-tab="reportes" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
+            title="Histórico: eventos acumulados, distribución por hora y export CSV del dataset real.">Reportes</button>
+    <button data-tab="validacion" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
+            title="Métricas honestas: ventanas marcadas a mano contra lo que predijo el detector (matriz de confusión, recall con tamaño de muestra).">Validación</button>
+    <button data-tab="galeria" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
+            title="Evidencia: 1 foto QVGA al inicio de cada evento, con descripción IA, decisión de aula (Clef) y búsqueda por texto en español.">Galería</button>
     <!-- F26-a2 (SPEC §16.7): panel estático de salud del sistema. -->
-    <a href="/salud" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700">Salud</a>
+    <a href="/salud" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
+       title="Operación: ingesta, MQTT, telemetría, heap interno (gates 95/24 y 96/48 KB), colas de IA, consumo de credits, túneles y OTA.">Salud</a>
   </nav>
+
+  <details class="mx-4 mb-2 rounded-lg bg-slate-900 border border-slate-800 text-sm">
+    <summary class="cursor-pointer px-4 py-2 text-slate-300 select-none">¿Qué es esto? — guía rápida de cada sección</summary>
+    <div class="px-4 pb-3 pt-1 space-y-2 text-slate-300">
+      <p><strong>AulaSense</strong> detecta <strong>movimiento</strong> leyendo las ondas Wi-Fi del aula
+        (CSI = Channel State Information): una red neuronal de <strong>529 parámetros</strong> corre entera
+        dentro del <strong>ESP32-S3</strong> y decide cada 250 ms. Sin micrófono, sin radar, sin hardware
+        extra — el CSI crudo nunca sale del chip: por MQTT solo viajan eventos ya decididos.</p>
+      <ul class="list-disc pl-5 space-y-1">
+        <li><strong>Monitoreo</strong> — el presente (segundos): gráfico del score de movimiento (qué tan
+          fuerte es la perturbación CSI, 0–1), tarjetas por dispositivo y el feed de eventos
+          <code>MOVIMIENTO_INICIO</code>/<code>FIN</code> con timestamp y score.</li>
+        <li><strong>Reportes</strong> — el histórico (horas/días): eventos acumulados, distribución por
+          hora y export CSV del dataset <em>real</em> (1.198 filas / 4 días) para el análisis con pandas
+          fuera del dashboard.</li>
+        <li><strong>Validación</strong> — la verdad de terreno: ventanas de 10 min marcadas a mano contra
+          lo que el detector predijo (matriz de confusión, recall <strong>con tamaño de muestra</strong>).
+          Solo cuentan las sesiones con marcas manuales (S1 → recall 0,879 con n=35); sin marcas no se
+          promete precisión.</li>
+        <li><strong>Galería</strong> — la evidencia por evento: 1 foto QVGA al inicio de cada movimiento
+          (cooldown 15 s, retención 30 días, nunca sale del servidor local). Cada foto trae su
+          <strong>descripción IA</strong> (gemma vía OpenRouter), la <strong>decisión de aula de Clef</strong>
+          (taxonomía de 6 etiquetas con confianza y badge REVISIÓN_HUMANA si el cubrimiento es bajo) y
+          <strong>búsqueda por texto</strong> en español con expansión semántica (buscar "proyector"
+          también encuentra "pantalla").</li>
+        <li><strong>Salud</strong> — el panel de operación: ingesta activa, MQTT, frescura de telemetría,
+          heap interno de la placa (gates reales de captura 95/24 KB y OTA 96/48 KB — los ~8 MB de PSRAM
+          no cuentan para los gates), colas de visión y Clef, consumo de credits del día (topes 120/día y
+          20/hora), disco, túneles al VPS y estado OTA.</li>
+      </ul>
+      <p class="text-amber-200">Dos reglas de lectura: (1) detecta <strong>movimiento, no presencia</strong> —
+        una sala en <code>idle</code> puede estar llena de gente quieta; (2) la métrica del vendor
+        ESPectre (98–99 %) es de <strong>su</strong> dataset — las nuestras están en Validación, con
+        tamaño de muestra.</p>
+    </div>
+  </details>
 
   <main class="px-4 pb-10 space-y-4">
     <!-- ===================== MONITOREO ===================== -->
@@ -233,6 +278,39 @@
         consentimiento de aula requerido
       </div>
 
+      <!-- F27-c: estadísticas y registros de imágenes (tablas + costes auditados) -->
+      <div class="tarjeta p-3 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold">Estadísticas de imágenes</h2>
+          <button id="img-estadisticas-recargar"
+                  class="rounded bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs">Recargar</button>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="img-estadisticas-kpis"></div>
+        <div class="flex flex-wrap gap-2" id="img-estadisticas-etiquetas"></div>
+        <div class="text-xs text-slate-400 space-y-1" id="img-estadisticas-omitidas"></div>
+        <div class="text-xs text-slate-400 space-y-1" id="img-estadisticas-coste"></div>
+      </div>
+
+      <div class="tarjeta p-3">
+        <h2 class="text-sm font-semibold mb-2">Registros de imágenes (auditoría por fila)</h2>
+        <p class="text-xs text-slate-400 mb-2">
+          Cada fila: estado de visión (¿ya descrita por IA?), modelo y tokens usados, y la decisión
+          de aula de Clef con su confianza y modelo. REVISIÓN = cubrimiento bajo (&lt; 0,7) → revisión humana.
+        </p>
+        <div class="tabla-scroll">
+          <table class="datos" id="tabla-img-registros">
+            <thead>
+              <tr>
+                <th>id</th><th>fecha</th><th>canal</th><th>visión</th><th>motivo</th><th>modelo visión</th>
+                <th>tokens</th><th>decisión</th><th>etiqueta</th><th>conf</th>
+                <th>modelo decisión</th><th>revisión</th><th>origen</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="tarjeta p-3 space-y-3">
         <div class="flex flex-wrap items-end gap-2 text-xs">
           <label class="flex flex-col gap-1 text-slate-300">
@@ -287,6 +365,6 @@
     nunca se mezclan con captura real. La die temp es proxy de carga de cómputo, no temperatura ambiente.
   </footer>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=f27g"></script>
 </body>
 </html>

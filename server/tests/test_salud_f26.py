@@ -490,13 +490,40 @@ def test_tuneles_running_warn_stale_y_critico(salud):
         "ts_ms": ahora - 11 * 60_000,
         "tuneles": [{"id": "pub-aulasense-8100", "state": "running", "remote": "x"}],
     })
-    assert _check(_get(cliente), "tuneles")["estado"] == "warn"
+    # Stale + todo running = info (wsl-port escribe solo en cambio; el 2026-11-30
+    # el warn stale era una falsa alarma con túneles vivos desde el 11/17).
+    check_stale = _check(_get(cliente), "tuneles")
+    assert check_stale["estado"] == "info"
+    assert "stale" in check_stale["detalle"]
 
     escribir({
         "ts_ms": ahora,
         "tuneles": [{"id": "pub-aulasense-ota", "state": "failed", "remote": "x"}],
     })
     assert _check(_get(cliente), "tuneles")["estado"] == "critico"
+
+
+def test_cola_decision_omite_las_omitidas(salud):
+    """F27: omitidas (JPEG corrupto permanente) NO cuentan como pendientes de Clef.
+
+    Antes: 21 omitidas con decision_estado='pendiente' => warn eterno en /salud.
+    Las omitidas jamás serán descritas ni decididas: no son trabajo real.
+    """
+    cliente, datos = salud
+    con = sqlite3.connect(os.environ["AULASENSE_DB"])
+    try:
+        con.execute(
+            "INSERT INTO imagenes (device_id, ts_ms, ruta, hash_sha256, tamano_bytes, "
+            "origen, vision_estado, decision_estado) VALUES (?, ?, ?, ?, ?, 'real', "
+            "'omitido', 'pendiente')",
+            ("0123456789abcdef", 1, "imagenes/x/1.jpg", "0" * 64, 10),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    check = _check(_get(cliente), "cola_decision")
+    assert check["estado"] == "verde"  # sin omitidas sería verde; con ellas, warn antes del fix
 
 
 def test_tuneles_no_serializa_campos_ajenos(salud):
@@ -559,14 +586,15 @@ def test_decision_aula_tarjeta_y_badge_revision(salud):
         "vision_estado, decision_estado, decision_etiqueta, decision_confianza, "
         "decision_modelo, decision_ts_ms, decision_cubre, decision_calidad, "
         "decision_actividad) VALUES (?, ?, 'imagenes/b.jpg', 'hb', 10, 'hecho', "
-        "'hecho', 'AGLOMERACION_OTRA', 0.4, 'cloudflare/clef', ?, 0.52, 0.9, NULL)",
+        "'hecho', 'AGLOMERACION_OTRA', 0.4, 'cloudflare/clef', ?, 0.48, 0.9, NULL)",
         (DEVID, ahora, ahora - 1000),
     )
     cuerpo = _get(cliente)
     decision = cuerpo["decision_aula"]
     assert decision["disponible"] is True
     assert decision["por_etiqueta"]["PERSONAS_SENTADAS"] == 1
-    assert decision["revision_humana"] == 1  # derivado de decision_cubre < 0.7
+    # F27-k3: umbral calibrado con clef-flash = 0.50 (antes 0.7)
+    assert decision["revision_humana"] == 1  # derivado de decision_cubre < 0.50
     recientes = {r["imagen_id"]: r for r in decision["recientes"]}
     b = next(r for r in recientes.values() if r["decision_etiqueta"] == "AGLOMERACION_OTRA")
     assert b["revision"] is True

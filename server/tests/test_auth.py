@@ -158,6 +158,87 @@ def test_usuario_inexistente_mismo_401(cliente, credenciales_tmp):
 
 
 # ------------------------------------------------------------------------------
+# 3-bis. Submit NATIVO del form (urlencoded, sin JS) — hallazgo 2026-11-30:
+# el endpoint solo aceptaba JSON y un submit sin JS devolvía 422 con JSON crudo.
+# ------------------------------------------------------------------------------
+def test_login_form_nativo_ok_redirige_con_cookie(cliente, credenciales_tmp):
+    respuesta = cliente.post(
+        "/login",
+        data={"username": "admin", "password": credenciales_tmp["password"]},
+        follow_redirects=False,
+    )
+    assert respuesta.status_code == 303
+    assert respuesta.headers["location"] == "/"
+    assert auth.NOMBRE_COOKIE in respuesta.headers.get("set-cookie", "")
+    assert "samesite=lax" in respuesta.headers["set-cookie"].lower()
+    # La cookie da acceso a la API (la sesión se creó igual que en el flujo JSON).
+    assert cliente.get("/api/resumen").status_code == 200
+
+
+def test_login_form_nativo_mala_vuelve_al_formulario(cliente, credenciales_tmp):
+    respuesta = cliente.post(
+        "/login",
+        data={"username": "admin", "password": "password-incorrecta"},
+        follow_redirects=False,
+    )
+    assert respuesta.status_code == 303
+    assert respuesta.headers["location"] == "/login"
+    # Sin cookie y sin pista del motivo en la redirección.
+    assert auth.NOMBRE_COOKIE not in respuesta.headers.get("set-cookie", "")
+    assert _sesiones() == []
+
+
+def test_login_origin_null_con_same_origin_se_permite(cliente, credenciales_tmp):
+    """F27: submit nativo de login.html (referrer no-referrer) => Chrome envia
+    Origin null SIN Sec-Fetch-*; reproducido con agent-browser. Se permite."""
+    respuesta = cliente.post(
+        "/login",
+        data={"username": "admin", "password": credenciales_tmp["password"]},
+        headers={"Origin": "null"},
+        follow_redirects=False,
+    )
+    assert respuesta.status_code == 303
+    assert respuesta.headers["location"] == "/"
+    assert auth.NOMBRE_COOKIE in respuesta.headers.get("set-cookie", "")
+
+
+def test_login_origin_null_con_same_origin_se_permite_tambien(cliente, credenciales_tmp):
+    """Origin null + sec-fetch-site=same-origin (visor embebido) => entra."""
+    respuesta = cliente.post(
+        "/login",
+        data={"username": "admin", "password": credenciales_tmp["password"]},
+        headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+        follow_redirects=False,
+    )
+    assert respuesta.status_code == 303
+    assert auth.NOMBRE_COOKIE in respuesta.headers.get("set-cookie", "")
+
+
+def test_login_origin_null_cross_site_403(cliente, credenciales_tmp):
+    """Origin null + sec-fetch-site=cross-site (atacante en iframe sandbox) => 403."""
+    respuesta = cliente.post(
+        "/login",
+        data={"username": "admin", "password": credenciales_tmp["password"]},
+        headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+        follow_redirects=False,
+    )
+    assert respuesta.status_code == 403
+    assert "Origin" in respuesta.text
+
+
+def test_login_form_nativo_useragent_formtype_desconocido_422(cliente):
+    # Cuerpo que no es JSON ni form procesable → 422 genérico (cabeceras auth).
+    respuesta = cliente.post(
+        "/login",
+        content=b"\xff\xfe no es json ni form",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert respuesta.status_code == 422
+    assert respuesta.headers["x-content-type-options"] == "nosniff"
+    assert _sesiones() == []
+
+
+# ------------------------------------------------------------------------------
 # 4-7. Lockout progresivo 5/10/20 y granularidad por IP+usuario
 # ------------------------------------------------------------------------------
 def test_lockout_5_fallos_429_retry_after_60s(cliente, credenciales_tmp):

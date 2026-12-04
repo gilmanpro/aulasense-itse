@@ -87,8 +87,9 @@ y la calidad QVGA (jpeg_quality=12) que elegimos por presupuesto de memoria. Cer
 `PERSONAS_SENTADAS`: el aula nunca quedo bien encuadrada en las sesiones. La mejora esta diseñada y
 pendiente post-entrega: subir la calidad por OTA."
 
-La cascada Clef: `clef-flash` (solo texto de la descripcion) y escala a `clef` (con imagen) si la
-confianza es < 0,6. Topes de Credits: 120/dia y 20/hora, con Paso 0 de medicion antes de todo lote.
+La decision Clef es UNA sola llamada a `clef-flash` CON la imagen (F27-k3; evidencia F27-k):
+si decide `IMAGEN_DEGRADADA` con confianza ≥ 0,70, gemma no describe la foto. Topes de Credits:
+120/dia y 20/hora, con Paso 0 de medicion antes de todo lote.
 
 ## Paso 4 — Búsqueda por texto (1:00)
 

@@ -799,3 +799,26 @@ En `firmware/espectre/src/cpp/frontend/native/app/`:
    histéresis), la captura seguirá off HASTA que un onset la re-habilite — ahora los datos
    internos viajan por `heap_interno`/`imagen_estado` y el ajuste puede ir por OTA (g1).
 
+## 15. Botón físico de captura manual (F27-i, 2026-12-01)
+
+**Orden del dueño**: "tocar un botón al ESP32-S3-CAM y que tome una foto y se procese solo
+tocando el botón". Implementado en `app_imagen.c` (+ Kconfig) como extensión del módulo de
+imagen, SIN módulo nuevo:
+
+* **`AULASENSE_BOTON`** (default y, depende de `AULASENSE_IMAGEN`) + **`AULASENSE_BOTON_GPIO`**
+  (default 0 = pulsador BOOT onboard, el único físico de la placa).
+* **Lectura INPUT-ONLY por polling** (tarea `aulasense_btn`, prio 2, stack 3072, poll 30 ms,
+  debounce 2 lecturas ≈ 60 ms + anti-rebote por retención hasta soltar). NO re-muxea el pin:
+  no toca strapping (ya muestreado en el reset) ni JTAG, y el BOOT 3 s del Improv nativo corre
+  antes en el arranque. **Desviación documentada de la regla "0/45/46 prohibidos"**: esa regla
+  aplica a periféricos (mux de salida); aquí solo se LEE el pad tras el boot (guardas #error
+  SI prohíben bus DVP 4-18, USB 19/20, UART0 43/44 y flash/PSRAM 26-37).
+* **Pulso → onset sintético (score=0) por el MISMO camino del motion**: cola drop-oldest,
+  gate de memoria 95/24, cooldown 15 s (2 pulsos rápidos = 1 foto), canal MQTT primario /
+  HTTP fallback. El evento `IMAGEN_ON` y el envelope no cambian; en serial aparece
+  `BOTON: captura manual encolada`.
+* **Cadena de proceso automático (F27-h)**: la foto que entra por MQTT la recoge el worker
+  `aulasense-vision.service` (demonio, pasada cada 30 s, cadencia 2 fotos/min) → decisión
+  única clef → gemma si procede. El usuario no toca nada más que el botón.
+* Fallo del botón NO invalida el módulo: `CAMARA_ERROR etapa=boton` y el motion-onset sigue.
+

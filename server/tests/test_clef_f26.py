@@ -286,9 +286,9 @@ def test_cli_exit_3_sin_esquema(tmp_path, monkeypatch, capsys):
 
 
 # ------------------------------------------------------------------------------
-# Cascada
+# Decisión DIRECTA con imagen (F27-c: sin cascada flash — orden del dueño)
 # ------------------------------------------------------------------------------
-def test_flash_confianza_alta_sin_escalado(tmp_path, monkeypatch):
+def test_decision_directa_con_imagen_una_llamada(tmp_path, monkeypatch):
     db = _crear_db(tmp_path)
     cfg = _cfg(tmp_path, db)
     imagen = _imagen(db, tmp_path)
@@ -297,7 +297,11 @@ def test_flash_confianza_alta_sin_escalado(tmp_path, monkeypatch):
 
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
     assert resumen.llamadas == 1 and resumen.escaladas == 0
+    # F27-c/k3: SIEMPRE cloudflare/clef-flash CON la imagen en el state.
     assert post.llamadas[0]["payload"]["model"] == "cloudflare/clef-flash"
+    state = post.llamadas[0]["payload"]["state"]
+    assert isinstance(state, list) and state[1]["type"] == "image_url"
+    assert "descripcion" in json.loads(state[0])
     fila = _fila(db, imagen)
     assert fila["decision_estado"] == "hecho"
     assert fila["decision_etiqueta"] == "PERSONAS_SENTADAS"
@@ -308,16 +312,12 @@ def test_flash_confianza_alta_sin_escalado(tmp_path, monkeypatch):
     assert fila["decision_modelo"] == "cloudflare/clef-flash"
     assert fila["decision_tokens"] == 520
     assert fila["decision_ts_ms"] is not None
-    # El state NO lleva la imagen en el nivel flash y usa descripcion+etiquetas.
-    state = post.llamadas[0]["payload"]["state"]
-    assert isinstance(state, dict) and "descripcion" in state
-    assert "base64" not in json.dumps(post.llamadas[0]["payload"])
     # Auditoría en clef_uso (exito=1, sin 'tope').
     con = sqlite3.connect(db)
     filas = con.execute("SELECT modelo, tokens, coste_usd, exito, detalle FROM clef_uso").fetchall()
     con.close()
     assert len(filas) == 1
-    assert filas[0] == ("cloudflare/clef-flash", 520, pytest.approx(0.00001), 1, "flash")
+    assert filas[0] == ("cloudflare/clef-flash", 520, pytest.approx(0.00001), 1, "directo")
 
 
 def test_score_actividad_mapa_niveles(tmp_path, monkeypatch):
@@ -331,57 +331,17 @@ def test_score_actividad_mapa_niveles(tmp_path, monkeypatch):
         assert _fila(db, imagen)["decision_actividad"] == esperado
 
 
-def test_conf_baja_escala_a_clef_con_imagen(tmp_path, monkeypatch):
+def test_refusal_directo_fail_closed(tmp_path, monkeypatch):
+    """F27-c: refusal de la llamada directa -> 'error' a revisión (fail-closed)."""
     db = _crear_db(tmp_path)
     cfg = _cfg(tmp_path, db)
     imagen = _imagen(db, tmp_path)
-    post = FakePost(
-        FakeResp(200, respuestas_clef(confidence=0.31)),
-        FakeResp(200, respuestas_clef(choice="CIRCULACION", confidence=0.87, score=2.1)),
-    )
-    monkeypatch.setattr(clef.requests, "post", post)
-
-    resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
-    assert resumen.llamadas == 2 and resumen.escaladas == 1 and resumen.hechas == 1
-    payload2 = post.llamadas[1]["payload"]
-    assert payload2["model"] == "cloudflare/clef"
-    # La imagen viaja en el NIVEL SUPERIOR del state (primitivas.md:203-236).
-    assert isinstance(payload2["state"], list)
-    parte_img = payload2["state"][1]
-    assert parte_img["type"] == "image_url"
-    assert parte_img["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    fila = _fila(db, imagen)
-    assert fila["decision_etiqueta"] == "CIRCULACION"
-    assert fila["decision_modelo"] == "cloudflare/clef"
-    assert fila["decision_confianza"] == pytest.approx(0.87)
-    con = sqlite3.connect(db)
-    detalle = con.execute("SELECT detalle FROM clef_uso ORDER BY id DESC LIMIT 1").fetchone()[0]
-    con.close()
-    assert detalle == "escalado"
-
-
-def test_umbral_escalado_configurable(tmp_path, monkeypatch):
-    db = _crear_db(tmp_path)
-    cfg = _cfg(tmp_path, db, umbral_escaldado=0.95)
-    _imagen(db, tmp_path)
-    post = FakePost(FakeResp(200, respuestas_clef(confidence=0.91)))
-    monkeypatch.setattr(clef.requests, "post", post)
-    clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
-    assert len(post.llamadas) == 2  # con umbral 0.95, 0.91 escala
-
-
-def test_refusal_flash_escala_refusal_final_fail_closed(tmp_path, monkeypatch):
-    db = _crear_db(tmp_path)
-    cfg = _cfg(tmp_path, db)
-    imagen = _imagen(db, tmp_path)
-    post = FakePost(
-        FakeResp(200, respuestas_clef(refusal=True)),
-        FakeResp(200, respuestas_clef(refusal=True)),
-    )
+    post = FakePost(FakeResp(200, respuestas_clef(refusal=True)))
     monkeypatch.setattr(clef.requests, "post", post)
 
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
     assert resumen.errores == 1 and resumen.hechas == 0
+    assert resumen.llamadas == 1
     fila = _fila(db, imagen)
     assert fila["decision_estado"] == "error"  # refusal != "no": a revisión
     assert fila["decision_etiqueta"] is None
@@ -390,34 +350,10 @@ def test_refusal_flash_escala_refusal_final_fail_closed(tmp_path, monkeypatch):
         "SELECT exito, detalle FROM clef_uso ORDER BY id DESC LIMIT 1"
     ).fetchone()
     con.close()
-    assert exito == 0 and detalle in ("refusal", "escalado_refusal")
+    assert exito == 0 and detalle == "refusal"
 
 
-def test_escalado_error_api_conserva_flash_con_auditoria(tmp_path, monkeypatch):
-    db = _crear_db(tmp_path)
-    cfg = _cfg(tmp_path, db)
-    imagen = _imagen(db, tmp_path)
-    post = FakePost(
-        FakeResp(200, respuestas_clef(confidence=0.42, cubre=0.55)),
-        FakeResp(500, text="boom"),  # agota backoff -> error
-        FakeResp(500, text="boom"),
-        FakeResp(500, text="boom"),
-    )
-    monkeypatch.setattr(clef.requests, "post", post)
-    resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
-    assert resumen.hechas == 1
-    fila = _fila(db, imagen)
-    # La decisión flash se conserva (baja confianza -> badge por cubre=0.55 < 0.7)
-    assert fila["decision_estado"] == "hecho"
-    assert fila["decision_etiqueta"] == "PERSONAS_SENTADAS"
-    assert fila["decision_cubre"] == pytest.approx(0.55)
-    con = sqlite3.connect(db)
-    detalle = con.execute("SELECT detalle FROM clef_uso ORDER BY id DESC LIMIT 1").fetchone()[0]
-    con.close()
-    assert detalle == "escalado_fallo"
-
-
-def test_flash_error_api_deja_error_reintetable(tmp_path, monkeypatch):
+def test_error_api_directo_deja_error_reintetable(tmp_path, monkeypatch):
     db = _crear_db(tmp_path)
     cfg = _cfg(tmp_path, db)
     imagen = _imagen(db, tmp_path)
@@ -425,6 +361,7 @@ def test_flash_error_api_deja_error_reintetable(tmp_path, monkeypatch):
     monkeypatch.setattr(clef.requests, "post", post)
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
     assert resumen.errores == 1
+    assert resumen.llamadas == 1  # una decisión (los 3 HTTP son el backoff interno)
     assert _fila(db, imagen)["decision_estado"] == "error"
 
 
@@ -826,10 +763,10 @@ def test_shape_del_request(tmp_path):
     assert preguntas["noul_cubre"]["type"] == "noul"
     assert preguntas["score_actividad"]["type"] == "score"
     assert len(preguntas["score_actividad"]["criteria"]) == 4
-    # con imagen el state es list -> modelo clef
+    # con imagen el state es list -> modelo de decisión (clef-flash desde F27-k3)
     state_img = clef.construir_state_con_imagen(state, "data:image/jpeg;base64,AA==")
     payload2 = clef.construir_payload(cfg, state_img)
-    assert payload2["model"] == "cloudflare/clef"
+    assert payload2["model"] == "cloudflare/clef-flash"
     assert state_img[1]["type"] == "image_url"
 
 

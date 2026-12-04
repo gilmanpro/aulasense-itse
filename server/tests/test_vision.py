@@ -147,8 +147,11 @@ def entorno_vision_aislado(tmp_path, monkeypatch):
         "AULASENSE_VISION_ORDEN",
         "AULASENSE_DB",
         "AULASENSE_DATOS_DIR",
+        # La cadencia POR FOTO (F27-h) solo se prueba en su test dedicado.
+        "AULASENSE_VISION_FPM",
     ):
         monkeypatch.delenv(nombre, raising=False)
+    monkeypatch.setenv("AULASENSE_VISION_FPM", "0")
     monkeypatch.setattr(cliente, "_dormir", lambda _s: None)
     cliente.reiniciar_parada()
     yield
@@ -573,7 +576,12 @@ def test_orden_default_es_fifo_y_orden_invalido_cae_a_asc(monkeypatch):
 # Validacion local del JPEG (0 Credits si el frame esta corrupto)
 # ------------------------------------------------------------------------------
 def test_jpeg_ilegible_no_llama_a_la_api(tmp_path, monkeypatch, capsys):
-    """Un JPEG truncado/corrupto se rechaza localmente: 0 llamadas, fila 'error'."""
+    """Un JPEG truncado/corrupto se rechaza localmente: 0 llamadas, fila 'omitido'.
+
+    F27: antes quedaba 'error' (reintetable) y el retry FIFO dejaba que un puñado
+    de corruptos devorara el cupo de TODAS las pasadas sin llegar a las
+    pendientes validas. Corrupto permanente = 'omitido' (fuera de la cola).
+    """
     db = _crear_db(tmp_path)
     imagen_id = _imagen(db)
     # Corrompe el archivo: conserva SOI/EOI (pasa el chequeo de marcadores) pero
@@ -589,10 +597,11 @@ def test_jpeg_ilegible_no_llama_a_la_api(tmp_path, monkeypatch, capsys):
     assert codigo == 0
     assert llamadas == []  # cero llamadas a la API
     fila = _fila_imagen(db, imagen_id)
-    assert fila["vision_estado"] == "error"
+    assert fila["vision_estado"] == "omitido"
     assert fila["descripcion"] is None
     assert _filas_uso(db) == []  # ni siquiera se registra uso (no hubo llamada)
     assert "cero Credits" in salida.err
+    assert "omitido" in salida.err
 
 
 def test_jpeg_truncado_con_eoi_se_acepta_en_modo_tolerante():
@@ -714,6 +723,22 @@ def test_429_respeta_retry_after_y_backoff_max_2(tmp_path, monkeypatch, dormidos
     assert dormidos == [11.0, 30.0]  # Retry-After respetado; backoff max 2
     assert _fila_imagen(db, imagen_id)["vision_estado"] == "error"
     assert [f[5] for f in _filas_uso(db)] == ["error"]
+
+
+def test_cadencia_fpm_limita_fotos_por_minuto(tmp_path, monkeypatch, dormidos):
+    """F27-h: cadencia POR FOTO — fpm=30 => 2 s de espera ANTES de cada foto."""
+    db = _crear_db(tmp_path)
+    imagen_id = _imagen(db)
+    cfg = _config(db, fpm=30.0)
+    clave = cliente.Clave(CLAVE_PRUEBA, "pay_as_you_go", "test")
+    _instalar_api(monkeypatch, [RespuestaFake(200, _cuerpo())])
+
+    resumen = cliente.ejecutar_pasada(cfg, clave)
+
+    assert resumen.hechas == 1
+    # 60/30 s entre fotos, dormido en trozos de 0.5 s (parada interruptible)
+    assert sum(dormidos) == 2.0
+    assert _fila_imagen(db, imagen_id)["vision_estado"] == "hecho"
 
 
 def test_cadena_500_fallback_a_qwen36_flash(tmp_path, monkeypatch, dormidos, capsys):
@@ -852,7 +877,7 @@ def test_error_persistente_marca_error_y_se_reintenta_despues(
 # Salida acotada (max_tokens 200) + uso real registrado (modo B)
 # ------------------------------------------------------------------------------
 def test_salida_acotada_y_usage_real_modo_b(tmp_path, monkeypatch):
-    """El payload lleva max_tokens=200 y la imagen inline; vision_uso guarda usage."""
+    """El payload lleva max_tokens=512 y la imagen inline; vision_uso guarda usage."""
     db = _crear_db(tmp_path)
     imagen_id = _imagen(db)
     monkeypatch.setenv("DASHSCOPE_API_KEY", CLAVE_PRUEBA)
@@ -861,7 +886,7 @@ def test_salida_acotada_y_usage_real_modo_b(tmp_path, monkeypatch):
     assert vision_describe.main(["--once", "--db", str(db)]) == 0
 
     payload = llamadas[0]["payload"]
-    assert payload["max_tokens"] == 200
+    assert payload["max_tokens"] == 512  # F27: 200 truncaba gemma (finish=length)
     assert payload["model"] == "qwen3.8-flash"
     contenido = payload["messages"][0]["content"]
     assert contenido[0]["type"] == "image_url"

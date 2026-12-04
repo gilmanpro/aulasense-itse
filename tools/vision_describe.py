@@ -148,6 +148,15 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="orden de la cola: asc (FIFO, default) | desc (ids MAS NUEVAS primero)",
     )
+    ap.add_argument(
+        "--fpm",
+        type=float,
+        default=None,
+        help=(
+            "cadencia POR FOTO TOMADA: fotos procesadas por minuto (default "
+            f"AULASENSE_VISION_FPM={cliente.FPM_DEFECTO:.0f}; 0 = sin cadencia)"
+        ),
+    )
     return ap
 
 
@@ -163,6 +172,7 @@ def _config(args: argparse.Namespace) -> cliente.ConfigVision:
         modo=args.modo,
         limite=args.limit,
         orden=args.orden,
+        fpm=args.fpm,
     )
 
 

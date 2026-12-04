@@ -122,11 +122,12 @@ SECCIONES: list[tuple[str, list[tuple[str, str | None]]]] = [
         ("AULASENSE_VISION_MODELO", "qwen3.8-flash"), ("AULASENSE_VISION_MODO", "B"),
         ("AULASENSE_VISION_ORDEN", "asc"), ("AULASENSE_VISION_STALE_MIN", "30"),
     ]),
-    ("CLEF — decisiones OpenRouter (cascada flash->clef; D-F26-7)", [
+    ("CLEF — decisiones OpenRouter (una llamada con imagen; F27-k3)", [
         ("AULASENSE_CLEF_MAX_DIA", "120"), ("AULASENSE_CLEF_MAX_HORA", "20"),
         ("AULASENSE_CLEF_MODELO_FLASH", "cloudflare/clef-flash"),
-        ("AULASENSE_CLEF_MODELO", "cloudflare/clef"),
-        ("AULASENSE_CLEF_UMBRAL_ESCALADO", "0.6"), ("AULASENSE_CLEF_NOUL_CUBRE_MIN", "0.7"),
+        ("AULASENSE_CLEF_MODELO", "cloudflare/clef-flash"),
+        ("AULASENSE_CLEF_UMBRAL_ESCALADO", "0.6"), ("AULASENSE_CLEF_NOUL_CUBRE_MIN", "0.50"),
+        ("AULASENSE_CLEF_DEGRADADA_MIN", "0.70"),
     ]),
     ("MONITOREO — umbrales salud del sistema (SPEC 16.7) + clima C6", [
         ("AULASENSE_SALUD_TELEMETRIA_MAX_MIN", "5"), ("AULASENSE_SALUD_STALE_CRIT_MIN", "10"),

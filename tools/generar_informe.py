@@ -1722,10 +1722,10 @@ def _seccion_clef(doc, cifras, datos, cont):
     _p(doc, (
         "F26 añadió una segunda capa de IA sobre la evidencia fotográfica: la "
         "clasificación de la escena del aula con la Decisions API de OpenRouter (familia "
-        "Cloudflare Clef). El worker (server/vision/clef.py) usa una cascada barata→cara: "
-        "cloudflare/clef-flash decide solo sobre el TEXTO de la descripción de visión, y "
-        "escala a cloudflare/clef (que ve la imagen real) cuando la confianza es menor de "
-        "0,6. La taxonomía tiene 6 etiquetas mutuamente excluyentes; una respuesta fuera de "
+        "Cloudflare Clef). El worker (server/vision/clef.py) hace UNA sola llamada a "
+        "cloudflare/clef-flash CON la imagen QVGA y el texto de la descripción (F27-k3: "
+        "evidencia F27-k de que clef-flash acepta image_url). Si decide IMAGEN_DEGRADADA con "
+        "confianza >= 0,70, gemma NO describe la foto. La taxonomía tiene 6 etiquetas mutuamente excluyentes; una respuesta fuera de "
         "ella se rechaza (fail-closed hacia revisión humana). Las JPEG no decodificables se "
         "clasifican IMAGEN_DEGRADADA en local, sin gastar llamada."
     ))
@@ -2647,8 +2647,8 @@ def _lamina_b9_clef(prs, datos, cifras):
     _caja_codigo(lamina, datos["snippets"]["clef_payload"], Inches(0.75), Inches(3.95),
                  Inches(6.15), Inches(1.55))
     _bullets(lamina, [
-        "Cascada: clef-flash (solo el TEXTO de la descripción) escala a clef (con la imagen) "
-        "si la confianza < 0,6; una choice fuera de la taxonomía se rechaza (fail-closed).",
+        "1 llamada: clef-flash CON la imagen (F27-k3). IMAGEN_DEGRADADA con confianza "
+        ">= 0,70 omite gemma; una choice fuera de la taxonomía se rechaza (fail-closed).",
         "IMAGEN_DEGRADADA se decide LOCAL para JPEG no decodificables: 0 llamadas. Paso 0 "
         "medido antes del lote: 809 tokens / $1,54e-5 / 747 ms.",
         "HALLAZGO (decodificable ≠ legible): calidad " +

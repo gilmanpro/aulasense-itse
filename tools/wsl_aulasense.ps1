@@ -49,8 +49,13 @@ $ErrorActionPreference = "Stop"
 
 $Usuario = "aulasense"
 $Units = @("aulasense-ingesta.service", "aulasense-dashboard.service", "aulasense-vision.service")
-$PuertoDashboard = 8000
-# F26 verbo salud: dashboard CANONICO en debian-aulasense = :8100 interno (SPEC 16.7/16.10).
+# F25f (F26 hallazgo 2026-11-30): dashboard CANONICO en debian-aulasense = :8100
+# interno (SPEC 16.7/16.10); el :8000 de la VM pertenece a OTRA distro compartida y
+# responder 200 ahi NO es el dashboard. El portproxy Windows escucha en 8000 y
+# redirige al interno 8100 (Origin 127.0.0.1:8000 ya es default de la allowlist).
+$PuertoDashboard = 8100
+$PuertoLoopback = 8000
+# F26 verbo salud: mismo puerto interno canonico.
 $PuertoInterno = 8100
 $RutaEnvUnico = Join-Path (Split-Path $PSScriptRoot -Parent) ".env"
 $WslPortExe = "C:\Users\Gilman\Desktop\APPplicaciones\05-WSL-Redes\wsl-port\wsl+ssh\wsl-port-unified\.venv\Scripts\wsl-port.exe"
@@ -134,7 +139,7 @@ function Show-Url {
     # Orden pedido por SPEC §15.1: primero loopback (portproxy/cutover b2), luego NAT.
     # Healthcheck desde F25-e: sonda /login (200). '/' responde 302->/login sin cookie,
     # y el stack WINDOWS pre-F25-e vivo en :8000 responde 404 en /login -> discriminador limpio.
-    $codigo = Test-Url ("http://127.0.0.1:{0}/login" -f $PuertoDashboard)
+    $codigo = Test-Url ("http://127.0.0.1:{0}/login" -f $PuertoLoopback)
     $ip = Get-WslIp
     $urlNat = if ($ip) { "http://{0}:{1}/" -f $ip, $PuertoDashboard } else { "" }
     $codigoNat = if ($ip) { Test-Url ("http://{0}:{1}/login" -f $ip, $PuertoDashboard) } else { 0 }
@@ -143,7 +148,7 @@ function Show-Url {
             "loopback OK y NAT sin respuesta: revisa que la unit del dashboard este active."
         } else { "" }
         return @{
-            Url = ("http://127.0.0.1:{0}/" -f $PuertoDashboard)
+            Url = ("http://127.0.0.1:{0}/" -f $PuertoLoopback)
             Via = "loopback (portproxy b2 o localhost forwarding)"
             Codigo = $codigo
             Nat = $urlNat
@@ -510,11 +515,11 @@ switch ($Accion) {
         }
         $instrucciones = @(
             "Refresh del portproxy REQUIERE consola elevada (Administrador). Sin admin NO aplicable.",
-            "Condicion previa: stack Windows PARADO (el puerto 127.0.0.1:$PuertoDashboard lo ocupa hoy).",
+            "Condicion previa: stack Windows PARADO (el puerto 127.0.0.1:$PuertoLoopback lo ocupa hoy).",
             "Ejecuta UNA VEZ en PowerShell como Administrador:",
             "",
-            "  netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=$PuertoDashboard",
-            "  netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$PuertoDashboard connectaddress=$ip connectport=$PuertoDashboard",
+            "  netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=$PuertoLoopback",
+            "  netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$PuertoLoopback connectaddress=$ip connectport=$PuertoDashboard",
             "",
             ("Estado actual: WSL_IP = {0} (puede cambiar tras cada reboot de la VM)." -f $ip),
             "Verificacion: netsh interface portproxy show v4tov4",

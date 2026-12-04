@@ -52,6 +52,7 @@
 #include <string.h>
 
 #include "esp_camera.h"
+#include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -104,6 +105,27 @@
  */
 #define AULASENSE_DVP_BUS_MIN 4
 #define AULASENSE_DVP_BUS_MAX 18
+
+/*
+ * F27-i: boton fisico de captura manual (default GPIO0 = BOOT onboard). Lectura
+ * INPUT-ONLY por polling: no re-muxea el pin (no afecta strapping ni JTAG) y el
+ * BOOT 3 s del Improv nativo corre en el arranque, antes de esta tarea. SI estan
+ * prohibidos aqui: bus DVP (camara), USB nativo 19/20, UART0 43/44 y flash/PSRAM
+ * 26-37 (guardas de AGENTS §GPIO; GPIO0 permitido a proposito, ver Kconfig).
+ */
+#if CONFIG_AULASENSE_BOTON
+#if CONFIG_AULASENSE_BOTON_GPIO >= AULASENSE_DVP_BUS_MIN && \
+    CONFIG_AULASENSE_BOTON_GPIO <= AULASENSE_DVP_BUS_MAX
+#error "AulaSense: el boton de captura manual no puede caer en el bus DVP 4-18 de la camara."
+#endif
+#if CONFIG_AULASENSE_BOTON_GPIO == 19 || CONFIG_AULASENSE_BOTON_GPIO == 20 || \
+    CONFIG_AULASENSE_BOTON_GPIO == 43 || CONFIG_AULASENSE_BOTON_GPIO == 44 || \
+    (CONFIG_AULASENSE_BOTON_GPIO >= 26 && CONFIG_AULASENSE_BOTON_GPIO <= 37)
+#error "AulaSense: el boton de captura manual esta en un pin prohibido (USB/UART0/flash-PSRAM)."
+#endif
+#define BOTON_TASK_PRIORITY 2
+#define BOTON_TASK_STACK_SIZE 3072
+#endif
 
 #if (AULASENSE_CAM_PIN_XCLK < AULASENSE_DVP_BUS_MIN) || (AULASENSE_CAM_PIN_XCLK > AULASENSE_DVP_BUS_MAX)
 #error "AulaSense: pin XCLK de la cámara fuera del bus DVP 4-18 (¿pin prohibido?)."
@@ -958,6 +980,60 @@ static void imagen_task(void *arg) {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * F27-i: boton fisico de captura manual (default BOOT/GPIO0, input-only por polling).
+ * El pulso encola un onset SINTETICO (score=0) por el MISMO camino que el motion: cola
+ * drop-oldest, gate de memoria, cooldown 15 s y canal MQTT/HTTP intactos. Sin pausa OTA
+ * ni cola, el pulso se ignora con log (la foto es accesoria, SPEC §16.1).
+ * ---------------------------------------------------------------------------------------- */
+#if CONFIG_AULASENSE_BOTON
+static void boton_encolar_captura(void) {
+    if (s_onset_queue == NULL || s_pausada) {
+        ESP_LOGW(TAG, "BOTON: captura manual ignorada (cola=%s pausa_ota=%s)",
+                 s_onset_queue ? "ok" : "no-init", s_pausada ? "si" : "no");
+        return;
+    }
+    imagen_onset_t onset = {.ts_ms = esp_timer_get_time() / 1000LL, .score = 0.0f};
+    if (xQueueSend(s_onset_queue, &onset, 0) != pdTRUE) {
+        imagen_onset_t viejo;
+        if (xQueueReceive(s_onset_queue, &viejo, 0) == pdTRUE &&
+            xQueueSend(s_onset_queue, &onset, 0) == pdTRUE) {
+            ESP_LOGW(TAG, "BOTON: cola de onsets llena, drop-oldest (ts=%lld viejo)",
+                     (long long)viejo.ts_ms);
+            s_descartes++;
+        } else {
+            ESP_LOGW(TAG, "BOTON: cola de onsets llena, captura manual descartada");
+            s_descartes++;
+        }
+        s_estado_dirty = true;
+        return;
+    }
+    ESP_LOGI(TAG, "BOTON: captura manual encolada (ts=%lld)", (long long)onset.ts_ms);
+}
+
+static void boton_task(void *arg) {
+    (void)arg;
+    uint8_t lecturas_bajas = 0;
+    ESP_LOGI(TAG, "boton de captura manual activo en GPIO%d (poll 30 ms, debounce 2)",
+             CONFIG_AULASENSE_BOTON_GPIO);
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(30));
+        if (gpio_get_level((gpio_num_t)CONFIG_AULASENSE_BOTON_GPIO) == 0) {
+            if (++lecturas_bajas >= 2) { /* ~60 ms de pulso valido: debounce */
+                lecturas_bajas = 0;
+                boton_encolar_captura();
+                /* anti-rebote por retencion: no re-encolar hasta soltar el pulsador */
+                while (gpio_get_level((gpio_num_t)CONFIG_AULASENSE_BOTON_GPIO) == 0) {
+                    vTaskDelay(pdMS_TO_TICKS(30));
+                }
+            }
+        } else {
+            lecturas_bajas = 0;
+        }
+    }
+}
+#endif /* CONFIG_AULASENSE_BOTON */
+
+/* ------------------------------------------------------------------------------------------
  * API pública
  * ---------------------------------------------------------------------------------------- */
 
@@ -1151,6 +1227,28 @@ bool app_imagen_init(const char *device_id) {
         publicar_evento("CAMARA_ERROR", "etapa=tarea");
         return false;
     }
+
+#if CONFIG_AULASENSE_BOTON
+    /* F27-i: pulsador INPUT con pull-up (reposo=1, pulso=0). El fallo del boton NO
+     * invalida el modulo: el motion-onset sigue capturando (la foto es accesoria). */
+    const gpio_config_t cfg_boton = {
+        .pin_bit_mask = 1ULL << CONFIG_AULASENSE_BOTON_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg_boton) != ESP_OK ||
+        xTaskCreate(boton_task, "aulasense_btn", BOTON_TASK_STACK_SIZE, NULL,
+                    BOTON_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "boton de captura manual NO disponible (GPIO%d): motion-onset sigue",
+                 CONFIG_AULASENSE_BOTON_GPIO);
+        publicar_evento("CAMARA_ERROR", "etapa=boton");
+    } else {
+        ESP_LOGI(TAG, "boton de captura manual listo en GPIO%d (pulsar = foto, cooldown %d s)",
+                 CONFIG_AULASENSE_BOTON_GPIO, CONFIG_AULASENSE_IMAGEN_COOLDOWN_S);
+    }
+#endif
 
     ESP_LOGI(TAG,
              "imagen listo: camera=%s upload=%s mqtt=%s cooldown=%d s cola=%d heap_min=%d/%d KB "

@@ -1041,14 +1041,15 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
                     CHECK(decision_estado IN ('pendiente','procesando','hecho','error','omitido')),
   decision_etiqueta TEXT,          -- taxonomía §16.6 (6 valores) o NULL
   decision_confianza REAL,         -- confidence de la choice (0..1)
-  decision_modelo   TEXT,          -- cloudflare/clef-flash | cloudflare/clef
+  decision_modelo   TEXT,          -- cloudflare/clef-flash (default F27-k3) | cloudflare/clef (histórico)
   decision_ts_ms    INTEGER,       -- claim/heartbeat de la pasada (stale igual que visión)
   decision_tokens   INTEGER,       -- usage.tokens de la llamada
   decision_cubre    REAL,          -- noul_cubre (P de que alguna categoría cubre el encuadre)
   decision_calidad  REAL,          -- noul_calidad
   decision_actividad TEXT          -- score_actividad: ninguna|baja|media|alta
   ```
-  `decision_cubre < 0.7` → badge **REVISIÓN_HUMANA** en dashboard (derivado, NO un estado nuevo).
+  `decision_cubre < AULASENSE_CLEF_NOUL_CUBRE_MIN` (0.50 desde la calibración F27-k3; antes 0.7) →
+  badge **REVISIÓN_HUMANA** en dashboard (derivado, NO un estado nuevo).
   Dedupe por `hash_sha256` (el índice único `idx_img_hash_unico:730-732` ya lo garantiza entre canales).
 - **Tabla `clef_uso`** gemela de `vision_uso` (`esquema.py:662-669`): auditoría por llamada
   (ts_ms, device_id, imagen_id, modelo, tokens, coste_usd, exito, detalle) → topes día/hora móviles
@@ -1068,12 +1069,16 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   (`pendiente→procesando` con `decision_ts_ms`, stale-liberación igual que visión
   `cliente.py:727-753`); **UNA pasada a la vez por BD, lanzada y esperada dentro del turno** (regla 16
   extendida). Clef puede fallar sin invalidar la descripción.
-- **Cascada:** (1) `cloudflare/clef-flash` con `state` = JSON texto `{descripcion, etiquetas}` YA
-  almacenados (NO re-enviar la imagen; NO reutilizar `etiquetas` como salida — alimentan la búsqueda
-  F25-d3 intacta). (2) SOLO si `confidence < AULASENSE_CLEF_UMBRAL_ESCALADO` (0.6) → `cloudflare/clef`
-  con la imagen QVGA inline en el nivel superior del state (JPEG ~3–12 KB ≪ 300 KB; `clef-flash` NO
-  afirma entrada de imagen — informe B §3). API: `POST https://openrouter.ai/api/alpha/decisions`,
-  `Authorization: Bearer <OPENROUTER_API_KEY>` (del .env único vía `valor_env()`, NUNCA impresa).
+- **Decisión única con imagen (F27-k3, orden del dueño 2026-12-04 — reemplaza la cascada):** UNA
+  llamada a `cloudflare/clef-flash` con la imagen QVGA inline en el nivel superior del state
+  (JPEG ~3–12 KB ≪ 300 KB) y el texto `{descripcion, etiquetas}` YA almacenado (NO se reutilizan
+  `etiquetas` como salida — alimentan la búsqueda F25-d3 intacta). La evidencia F27-k
+  (`.tmp/f27_prueba_clefflash_imagen.md`, llamada real) demuestra que clef-flash SÍ acepta y USA
+  `image_url` (~$0.0000165/llamada): la nota "clef-flash NO afirma entrada de imagen" queda
+  refutada. Si decide `IMAGEN_DEGRADADA` con `confidence >= AULASENSE_CLEF_DEGRADADA_MIN` (0.70),
+  gemma NO se llama; por debajo del umbral la foto se describe igual (protección). API:
+  `POST https://openrouter.ai/api/alpha/decisions`, `Authorization: Bearer <OPENROUTER_API_KEY>`
+  (del .env único vía `valor_env()`, NUNCA impresa).
 - **Preguntas (misma llamada, ≤64):** `choice` de taxonomía (6 opciones, SIN "other" — se usa noul
   compañero), `noul_cubre` ("¿alguna categoría describe el encuadre?"), `noul_calidad` ("¿la imagen
   es legible?"), `score_actividad` niveles [ninguna, baja, media, alta] como situaciones.
@@ -1140,7 +1145,8 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   #               NO regenerar; se escribe SOLO aquí, jamás impresa)
   # VISION        AULASENSE_VISION_MAX_DIA/MAX_HORA/MODELO/MODO/ORDEN/STALE_MIN
   # CLEF          AULASENSE_CLEF_MAX_DIA=120/MAX_HORA=20/MODELO_FLASH=cloudflare/clef-flash/
-  #               MODELO=cloudflare/clef/UMBRAL_ESCALADO=0.6/NOUL_CUBRE_MIN=0.7
+  #               MODELO=cloudflare/clef-flash/DEGRADADA_MIN=0.70/NOUL_CUBRE_MIN=0.50/
+  #               UMBRAL_ESCALADO=0.6 (legado: ya no hay cascada)
   # MONITOREO     AULASENSE_SALUD_TELEMETRIA_MAX_MIN=5/STALE_CRIT_MIN=10/DISCO_WARN_PCT=85/
   #               RSSI_WARN_DBM=-80/HEAP_WARN_KB=120 · OPENMETEO_LAT/LON (fuente clima C6, gratis)
   # WSL           AULASENSE_DB/DATOS_DIR/HOST/PORT/ORIGINS_EXTRA/INTERNAL_HOSTS/COOKIE_SECURE/
@@ -1207,7 +1213,7 @@ WSL debian-aulasense = servidor que gestiona TODO (NAT, systemd, venv linux, sin
   ├─ estático OTA :8101 ──túnel pub-aulasense-ota──► VPS :10064 (público, solo bins+manifiesto; puerto asignado y verificado — §16.9)
   ├─ receptor HTTP :8001 (ALTERNATIVO LAN-only, Bearer; MQTT es primario)
   ├─ worker visión → DASHSCOPE (TP allowlist, modo B agente-mediado, rate limits)
-  └─ worker Clef → OpenRouter Decisions API (cascada clef-flash texto → clef imagen si conf<0.6)
+  └─ worker Clef → OpenRouter Decisions API (1 llamada clef-flash CON imagen, F27-k3)
 Windows host = fallback (py3.15) + CLI wsl-port + tools (gen_config, lee_serial, wsl_aulasense salud)
 ```
 - **Zero-asunción-LAN (D-F26-10):** el servidor JAMÁS alcanza a la placa (Direct HTTP :62587 y

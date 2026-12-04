@@ -186,6 +186,7 @@ def test_env_real_define_las_claves_nuevas_f26():
         "AULASENSE_CLEF_MAX_DIA", "AULASENSE_CLEF_MAX_HORA",
         "AULASENSE_CLEF_MODELO_FLASH", "AULASENSE_CLEF_MODELO",
         "AULASENSE_CLEF_UMBRAL_ESCALADO", "AULASENSE_CLEF_NOUL_CUBRE_MIN",
+        "AULASENSE_CLEF_DEGRADADA_MIN",
         "AULASENSE_SALUD_TELEMETRIA_MAX_MIN", "AULASENSE_SALUD_STALE_CRIT_MIN",
         "AULASENSE_SALUD_DISCO_WARN_PCT", "AULASENSE_SALUD_RSSI_WARN_DBM",
         "AULASENSE_SALUD_HEAP_WARN_KB",
@@ -208,7 +209,9 @@ def test_env_real_resuelve_variables_nuevas_por_loader(tmp_path, monkeypatch):
     for k in ("AULASENSE_CLEF_MAX_DIA", "AULASENSE_SALUD_HEAP_WARN_KB",
               "AULASENSE_OTA_CHECK_MIN"):
         monkeypatch.delenv(k, raising=False)
-    assert cliente.valor_env("AULASENSE_CLEF_MAX_DIA") == "120"
+    # El tope de clef es ajustable por el dueño (F27-h: 2000 con cadencia por
+    # foto); el contrato del loader es que resuelva un entero >= 1 del .env real.
+    assert int(cliente.valor_env("AULASENSE_CLEF_MAX_DIA")) >= 1
     assert cliente._entero_env("AULASENSE_SALUD_HEAP_WARN_KB", 0) == 120
     assert cliente._entero_env("AULASENSE_OTA_CHECK_MIN", 99) == 0
-    assert auth.valor_env("AULASENSE_CLEF_MODELO") == "cloudflare/clef"
+    assert auth.valor_env("AULASENSE_CLEF_MODELO") == "cloudflare/clef-flash"

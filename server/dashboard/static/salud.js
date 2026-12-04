@@ -378,7 +378,7 @@ function pintarDecision(datosDecision) {
     if (fila.decision_actividad) {
       linea.appendChild(el("span", "muted", `actividad ${fila.decision_actividad}`));
     }
-    // badge derivado (SPEC §16.5): decision_cubre < 0.7, NO un estado nuevo.
+    // badge derivado (SPEC §16.5): decision_cubre < 0.5 (umbral AULASENSE_CLEF_NOUL_CUBRE_MIN), NO un estado nuevo.
     if (fila.revision) linea.appendChild(el("span", "badge-revision", "REVISIÓN_HUMANA"));
     item.appendChild(linea);
 

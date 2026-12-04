@@ -5,20 +5,24 @@ decision_estado='pendiente'`` de la tabla ``imagenes`` y escribe las columnas
 ``decision_*`` (migradas por la ingesta F26-a1; este modulo NUNCA hace DDL
 canonico, solo verifica el esquema y falla honesto si falta).
 
-Cascada (PLAN D-F26-7 / informe B §3)
--------------------------------------
-1. ``cloudflare/clef-flash`` con ``state`` = JSON texto ``{descripcion,
-   etiquetas}`` YA almacenados (NO se re-envia la imagen; NO se reutilizan las
-   ``etiquetas`` como salida: alimentan la busqueda F25-d3 intacta).
-2. SOLO si ``confidence < AULASENSE_CLEF_UMBRAL_ESCALADO`` (default 0.6) o hay
-   ``refusal`` en la pregunta de taxonomia -> ``cloudflare/clef`` con la imagen
-   QVGA inline en el **nivel superior** del state (arreglo [texto, parte
-   image_url]; clef-flash NO afirma entrada de imagen — informe B §3).
+Decision unica con imagen (F27-c/g; modelo clef-flash por orden del 2026-12-04)
+------------------------------------------------------------------------------
+UNA sola llamada por imagen a ``cloudflare/clef-flash`` con la imagen QVGA
+inline en el **nivel superior** del state (arreglo [texto JSON, parte
+``image_url``]) y el texto de la descripcion de gemma como contexto. La
+evidencia F27-k (`.tmp/f27_prueba_clefflash_imagen.md`) demostro que la API
+acepta y USA ``image_url`` con clef-flash: la nota historica "clef-flash NO
+afirma entrada de imagen" quedo refutada. Si la decision es ``IMAGEN_DEGRADADA``
+con ``confidence >= AULASENSE_CLEF_DEGRADADA_MIN`` (default 0.70), gemma NO se
+llama (foto descartada); por debajo del umbral la foto se describe igual (la
+proteccion contra "fotos buenas marcadas como degradadas"). NO se reutilizan
+las ``etiquetas`` como salida: alimentan la busqueda F25-d3 intacta.
 
 Preguntas en la MISMA llamada (primitivas.md, max 64): ``decision`` (choice,
 6 etiquetas mutuamente excluyentes SIN "other"), ``noul_cubre`` (companero del
-choice: <0.7 -> badge REVISION_HUMANA derivado en el dashboard, NO un estado
-nuevo), ``noul_calidad`` y ``score_actividad`` [ninguna,baja,media,alta].
+choice: <``AULASENSE_CLEF_NOUL_CUBRE_MIN`` (default 0.50 desde la calibracion
+F27-k3) -> badge REVISION_HUMANA derivado en el dashboard, NO un estado nuevo),
+``noul_calidad`` y ``score_actividad`` [ninguna,baja,media,alta].
 
 Reglas duras respetadas
 -----------------------
@@ -86,14 +90,32 @@ PASO0_SALIDA_DEFECTO = ROOT / ".tmp" / "f26_clef_paso0.json"
 # --- Contrato de la API Clef (primitivas.md:8-28) ------------------------------
 URL_DECISIONES = "https://openrouter.ai/api/alpha/decisions"
 MODELO_FLASH_DEFECTO = "cloudflare/clef-flash"
-MODELO_CLEF_DEFECTO = "cloudflare/clef"
+# F27-k3 (orden del dueño 2026-12-04): la decisión con imagen usa
+# cloudflare/clef-flash. La evidencia F27-k (.tmp/f27_prueba_clefflash_imagen.md,
+# llamada real con image_url) demostró que clef-flash SÍ acepta y usa la imagen
+# y cuesta ~$0.0000165/llamada — menos Credits que cloudflare/clef. Sustituye la
+# decisión F27-k2 con cloudflare/clef (revocada por esta orden).
+MODELO_CLEF_DEFECTO = "cloudflare/clef-flash"
 MODELO_LOCAL = "local"
 
 # Defaults de presupuesto (regla 16 / SPEC §16.6).
 MAX_DIA_DEFECTO = 120
 MAX_HORA_DEFECTO = 20
+# Legado F26: con la decision unica (F27-c/k3) ya NO se escala; se conserva
+# porque el CLI expone --umbral y .env lo declara (no tiene efecto en la pasada).
 UMBRAL_ESCALADO_DEFECTO = 0.6
-CUBRE_REVISION = 0.7  # noul_cubre < 0.7 -> badge REVISION_HUMANA (derivado)
+# F27-j: bajo esta confianza, un IMAGEN_DEGRADADA del modelo NO omite la foto —
+# gemma la describe igual ("me salen imagenes buenas degradadas", orden dueño).
+# F27-k3 (2026-12-04): se MANTIENE 0.70. La calibración con clef-flash
+# (.tmp/calibracion_clefflash.md) dio n=1 decisión DEGRADADA (conf 0.438): con
+# una sola muestra no hay base para BAJAR la protección (bajarla descartaría
+# fotos con más facilidad). La incertidumbre queda documentada en ese .md.
+UMBRAL_DEGRADADA_DEFECTO = 0.70
+# F27-k3: clef-flash reporta noul_cubre ~0.23 más bajo que clef (medias 0.414 vs
+# 0.645 en 24 muestras). 0.70 dejaba el 95,8 % de las fotos con badge
+# REVISIÓN_HUMANA; 0.50 devuelve la tasa al punto de operación histórico
+# (~60-67 % medido). Equivale a 0.70 - 0.23 ≈ 0.47 redondeado hacia arriba.
+CUBRE_REVISION = 0.50  # noul_cubre < 0.50 -> badge REVISION_HUMANA (derivado)
 LIMITE_DEFECTO = 10
 TIMEOUT_S_DEFECTO = 30.0
 INTERVALO_LOOP_S = 600.0
@@ -195,6 +217,10 @@ class ConfigClef:
     stale_min: int
     timeout_s: float
     bandera_stop: Path
+    # F27-j (orden del dueño 2026-12-01): confianza minima para ACEPTAR un
+    # IMAGEN_DEGRADADA del modelo. Debajo, la foto se describe con gemma igual
+    # (la decision queda guardada tal cual el modelo la dio: registro honesto).
+    umbral_degradada: float = UMBRAL_DEGRADADA_DEFECTO
 
 
 @dataclass
@@ -350,6 +376,9 @@ def construir_config(
             else _flotante(
                 "AULASENSE_CLEF_UMBRAL_ESCALADO", UMBRAL_ESCALADO_DEFECTO, 0.0, 1.0
             )
+        ),
+        umbral_degradada=_flotante(
+            "AULASENSE_CLEF_DEGRADADA_MIN", UMBRAL_DEGRADADA_DEFECTO, 0.0, 1.0
         ),
         max_dia=max(0, max_dia if max_dia is not None else _entero("AULASENSE_CLEF_MAX_DIA", MAX_DIA_DEFECTO)),
         max_hora=max(0, max_hora if max_hora is not None else _entero("AULASENSE_CLEF_MAX_HORA", MAX_HORA_DEFECTO)),
@@ -581,6 +610,19 @@ def _marcar_estado(con: sqlite3.Connection, imagen_id: int, estado: str) -> None
     con.commit()
 
 
+def _registrar_motivo(con: sqlite3.Connection, imagen_id: int, motivo: str) -> None:
+    """F27: anota EN ``imagenes.vision_motivo`` por qué la imagen no se procesó.
+
+    Ignora silenciosamente si la columna F27 aún no está migrada en esta BD.
+    """
+    try:
+        con.execute(
+            "UPDATE imagenes SET vision_motivo = ? WHERE id = ?", (motivo[:200], imagen_id)
+        )
+    except sqlite3.OperationalError:
+        pass  # columna ausente: esquema sin migrar (la ingesta la añadirá)
+
+
 def _guardar_error(con: sqlite3.Connection, imagen_id: int, *, ts_ms: int) -> None:
     """Error de decision (reintetable en otra pasada; sin bucle)."""
     con.execute(
@@ -652,10 +694,11 @@ def construir_payload(cfg: ConfigClef, state: Any) -> dict[str, Any]:
 
 
 def construir_state_con_imagen(state_obj: dict[str, Any], data_uri: str) -> list[Any]:
-    """State del escalado: ARREGLO de nivel superior (texto JSON + parte image_url).
+    """State con imagen: ARREGLO de nivel superior (texto JSON + parte image_url).
 
     Las imagenes SOLO se leen en el nivel superior del state (primitivas.md:203-236);
-    clef-flash NO afirma entrada de imagen -> el escalado usa ``cloudflare/clef``.
+    la evidencia F27-k demostró que ``cloudflare/clef-flash`` TAMBIÉN acepta y usa
+    ``image_url`` con este shape (modelo de decisión por defecto desde F27-k3).
     """
     return [
         json.dumps(state_obj, ensure_ascii=False),
@@ -907,7 +950,7 @@ def debe_parar(cfg: ConfigClef) -> bool:
 
 
 # ------------------------------------------------------------------------------
-# Una decision con cascada
+# Decisión de una fila (directa con imagen) + pre-chequeo de legibilidad
 # ------------------------------------------------------------------------------
 def _decidir_fila(
     con: sqlite3.Connection,
@@ -918,45 +961,22 @@ def _decidir_fila(
     *,
     dormir: Callable[[float], None] | None = None,
 ) -> tuple[RespuestaClef, int]:
-    """Cascada flash(texto) -> clef(imagen). Devuelve (decisión final, llamadas)."""
-    llamadas = 0
-    state = construir_state_textual(fila.get("descripcion"), fila.get("etiquetas"))
-    flash = llamar_clef(cfg, api_key, construir_payload(cfg, state), dormir=dormir)
-    llamadas += 1
-    if not flash.ok:
-        return flash, llamadas
-
-    escalar = flash.refusal or (
-        not flash.refusal
-        and flash.confianza is not None
-        and flash.confianza < cfg.umbral_escaldado
-    )
-    if not escalar:
-        return flash, llamadas
-
-    # Escalado con la imagen al nivel superior del state (solo clef).
+    """F27-c/g + F27-k3 (orden del dueño 2026-12-04): decisión DIRECTA con
+    ``cloudflare/clef-flash`` llevando la imagen en el state. Una sola llamada
+    por imagen (el texto de la descripción de gemma viaja junto a la foto)."""
+    state_textual = construir_state_textual(fila.get("descripcion"), fila.get("etiquetas"))
     uri = cliente.data_uri_jpeg_bytes(crudo)
-    clef = llamar_clef(
-        cfg,
-        api_key,
-        construir_payload(cfg, construir_state_con_imagen(state, uri)),
-        dormir=dormir,
-    )
-    llamadas += 1
-    if clef.ok and not clef.refusal:
-        clef.etiqueta = clef.etiqueta or flash.etiqueta
-        return clef, llamadas
-    # El escalado fallo (API error o refusal): NO se pierde la respuesta flash
-    # (baja confianza se marca igual con el badge de revision por cubre). La
-    # auditoria deja constancia del fallo del escalado.
-    flash.error = (
-        "escalado_fallo"
-        if not clef.ok
-        else "escalado_refusal"
-    )
-    return flash, llamadas
+    state = construir_state_con_imagen(state_textual, uri)
+    respuesta = llamar_clef(cfg, api_key, construir_payload(cfg, state), dormir=dormir)
+    return respuesta, 1
 
 
+# ------------------------------------------------------------------------------
+# (F27-g) La decisión única con imagen vive en _decidir_fila: el worker de
+# visión la invoca ANTES de gemma (una sola llamada clef por imagen) y el
+# worker Clef la usa como reintento de las que fallaron. El antiguo
+# pre-chequeo de legibilidad se eliminó al fusionarse con la decisión.
+# ------------------------------------------------------------------------------
 def procesar_pasada(
     con: sqlite3.Connection,
     cfg: ConfigClef,
@@ -965,7 +985,7 @@ def procesar_pasada(
     orden: str = "asc",
     dormir: Callable[[float], None] | None = None,
 ) -> ResumenPasadaClef:
-    """Una pasada sobre la cola de decision (topes, dedupe, parada, cascada)."""
+    """Una pasada sobre la cola de decision (topes, dedupe, parada, decision unica)."""
     resumen = ResumenPasadaClef()
 
     if debe_parar(cfg):
@@ -1056,6 +1076,7 @@ def procesar_pasada(
         # Dedupe por hash: la misma foto ya decidida -> omitido (regla 16).
         if hash_imagen in hash_vistos or hash_ya_decidido(con, hash_imagen, imagen_id):
             _marcar_estado(con, imagen_id, "omitido")
+            _registrar_motivo(con, imagen_id, "hash duplicado: ya decidida")
             resumen.omitidas += 1
             log(
                 "INFO",
@@ -1154,7 +1175,7 @@ def procesar_pasada(
                     # distincion refusal-vs-API-error en la auditoria (GATE-F26-M1).
                     resultado.error
                     if resultado.error
-                    else ("escalado" if llamadas > 1 else "flash")
+                    else ("escalado" if llamadas > 1 else "directo")
                 ),
             )
             resumen.hechas += 1
@@ -1165,6 +1186,47 @@ def procesar_pasada(
                 f"{resultado.modelo}; {llamadas} llamada(s))",
             )
         else:
+            # F27-c (hallazgo 2026-12-01, ids 29/30/55): la API rechaza la imagen
+            # con "could not decode image: broken data stream" (PIL la acepta en
+            # modo tolerante, la API no). Es una foto PARTIDA de verdad ->
+            # IMAGEN_DEGRADADA LOCAL (0 credits extra, sin reintento inútil),
+            # mismo criterio que el QC local del JPEG corrupto.
+            if "could not decode image" in (resultado.error or ""):
+                _guardar_decision(
+                    con,
+                    imagen_id,
+                    etiqueta="IMAGEN_DEGRADADA",
+                    confianza=None,
+                    modelo=MODELO_LOCAL,
+                    ts_ms=ts,
+                    tokens=0,
+                    cubre=None,
+                    calidad=0.0,
+                    actividad=None,
+                )
+                registrar_uso(
+                    con,
+                    device_id=str(fila["device_id"]),
+                    imagen_id=imagen_id,
+                    modelo=MODELO_LOCAL,
+                    tokens=0,
+                    coste_usd=0.0,
+                    exito=1,
+                    detalle=("api_no_decodifica: " + (resultado.error or ""))[:120],
+                )
+                _registrar_motivo(
+                    con,
+                    imagen_id,
+                    "api no decodifica la imagen (data stream roto): degradada local",
+                )
+                resumen.hechas += 1
+                resumen.degradadas += 1
+                log(
+                    "INFO",
+                    f"imagen {imagen_id}: la API no pudo decodificar la imagen; "
+                    "IMAGEN_DEGRADADA local (0 credits extra)",
+                )
+                continue
             # Fail-closed: refusal total o fallo de API -> 'error' (revisión).
             _guardar_error(con, imagen_id, ts_ms=ts)
             registrar_uso(

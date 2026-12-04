@@ -1262,13 +1262,16 @@ checklist v25 (quedan `[x]`/`[ ]` a verificación del orquestador, única mano q
   .env ÚNICAMENTE (valor entregado por el orquestador por canal local; jamás en logs/reportes/chat).
   La pass del VPS NO entra al .env (la gestiona wsl-port; rotación pendiente del dueño).
 - **D-F26-7 · Clef = etapa de decisión POST-descripción** (informe B §3-4): `tools/clef_decide.py` +
-  `server/vision/clef.py` consumen `vision_estado='hecho' AND decision_estado='pendiente'`. Cascada:
-  `cloudflare/clef-flash` (texto sobre `descripcion`+`etiquetas` YA almacenadas) → escalar a
-  `cloudflare/clef` (imagen QVGA inline, nivel superior) SOLO si `confidence < 0.6`. Taxonomía 6
+  `server/vision/clef.py` consumen `vision_estado='hecho' AND decision_estado='pendiente'`.
+  **F27-k3 (orden del dueño 2026-12-04):** UNA sola llamada de `cloudflare/clef-flash` CON la imagen
+  QVGA inline + el texto almacenado (evidencia F27-k `.tmp/f27_prueba_clefflash_imagen.md`: clef-flash
+  SÍ acepta y usa `image_url`; ~$0.0000165/llamada). La cascada texto→imagen de D-F26-7 queda
+  REVOCADA. Si la decisión es `IMAGEN_DEGRADADA` con `confidence >= 0.70`, gemma NO se llama.
+  Taxonomía 6
   etiquetas mutuamente excluyentes: SIN_PERSONAS_VISIBLES / PERSONAS_SENTADAS / CIRCULACION /
   PRESENTACION_AL_FRENTE / AGLOMERACION_OTRA / IMAGEN_DEGRADADA (esta última LOCAL, sin llamada, para
   JPEG no decodificables — patrón `jpeg_utilizable`, `cliente.py:820-866`; los 20 rotos históricos NO
-  reintentan). Preguntas acompañantes en la MISMA llamada: `noul_cubre` (<0.7 → badge REVISIÓN_HUMANA
+  reintentan). Preguntas acompañantes en la MISMA llamada: `noul_cubre` (<0.50 → badge REVISIÓN_HUMANA
   en dashboard, derivado de `decision_cubre`), `noul_calidad`, `score_actividad`
   [ninguna,baja,media,alta]. Columnas `decision_*` + tabla `clef_uso` gemela de `vision_uso`,
   migración DENTRO de `esquema.py` (writer único). Rate limits `AULASENSE_CLEF_MAX_DIA=120` /

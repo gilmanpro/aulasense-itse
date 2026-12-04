@@ -107,8 +107,9 @@ La fase final anadio tres capacidades demostradas **en la placa viva (build f26.
 - **Panel `/salud` con semaforos** (SPEC §16.7): ingesta, MQTT, frescura de telemetria, heap
   **interno** (no confundir con los ~8,2 MB de PSRAM), colas de vision/Clef, disco, tuneles y
   estado OTA retenido. Verificacion post-energia sin ir al sitio: polls solo-lectura a la BD.
-- **Decision de aula con Clef** (OpenRouter Decisions API): cascada `clef-flash` (texto) → `clef`
-  (imagen) si confianza < 0,6, sobre una taxonomia de 6 etiquetas (`SIN_PERSONAS_VISIBLES`,
+- **Decision de aula con Clef** (OpenRouter Decisions API): desde F27-k3 una sola llamada a
+  `clef-flash` CON la imagen (evidencia F27-k: acepta `image_url`, ~$0,0000165/llamada); si decide
+  `IMAGEN_DEGRADADA` con confianza ≥ 0,70 gemma no describe la foto. Taxonomia de 6 etiquetas (`SIN_PERSONAS_VISIBLES`,
   `PERSONAS_SENTADAS`, `CIRCULACION`, `PRESENTACION_AL_FRENTE`, `AGLOMERACION_OTRA`,
   `IMAGEN_DEGRADADA`), con badge REVISION_HUMANA y topes de Credits (120/dia, 20/hora) precedidos
   de medicion real (Paso 0: 809 tokens / $1,54e-5 / 747 ms). Medido sobre 81 fotos: **60 decisiones**,

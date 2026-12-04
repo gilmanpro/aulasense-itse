@@ -1162,6 +1162,14 @@ COLUMNAS_F26_IMAGENES: tuple[tuple[str, str], ...] = (
     ("decision_actividad", "decision_actividad TEXT"),
 )
 
+# F27 (2026-12-01): motivo por el que una imagen NO se procesó (solo se rellena
+# en vision_estado='omitido'). QC local ('jpeg corrupto: ...'), pre-chequeo Clef
+# ('prechequeo: ilegible, noul=X'), dedupe ('hash duplicado') o API ('la API no
+# pudo decodificar...'). Nulo en filas procesadas e históricas: backwards-compat.
+COLUMNAS_F27_IMAGENES: tuple[tuple[str, str], ...] = (
+    ("vision_motivo", "vision_motivo TEXT"),
+)
+
 # Columnas de heap INTERNO en ``telemetria`` (D-F26-5; rellenas desde el retain
 # ``heap_interno`` cacheado por device o desde campos directos del resultado de
 # diagnosticos). Nulas en filas historicas: backwards-compat exigida.
@@ -1266,5 +1274,18 @@ def migrar_esquema_f26(conn: sqlite3.Connection) -> dict[str, Any]:
     # Enum de config_eventos: mismos tipos que F25 (fuente unica EVENTOS_CONFIG).
     resumen["config_eventos_reconstruida"] = _migrar_config_eventos_enum(conn)
 
-    conn.commit()
+    # =====================================================================
+    # F27 (2026-12-01): motivo de las imágenes NO procesadas (vision_motivo).
+    # Mismo patrón idempotente que F26; SOLO-LECTURA para el dashboard.
+    # =====================================================================
+    columnas_f27 = columnas_tabla(conn, "imagenes")
+    if columnas_f27 is None:
+        LOG.warning("migracion F27: tabla imagenes inexistente; se omite")
+    else:
+        for nombre, ddl in COLUMNAS_F27_IMAGENES:
+            if nombre in columnas_f27:
+                continue
+            conn.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+            resumen["columnas_nuevas"].append(nombre)
+
     return resumen

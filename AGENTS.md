@@ -264,7 +264,7 @@ aulasense/
 │   ├─ dashboard/           # app.py + auth.py (F25 login) + static/ (FastAPI + WS + Chart.js +
 │   │                       #   galería F24 + búsqueda F25, loopback+auth)
 │   ├─ vision/              # F25: cliente.py (worker descripción IA, rate limits, modos A/B)
-│   │                       #   F26: clef.py (decisión de aula, cascada clef-flash→clef, §16.6)
+│   │                       #   F26: clef.py (decisión de aula: 1 llamada clef-flash CON imagen, §16.6)
 │   ├─ deploy/              # F25: units systemd WSL + README_wsl.md
 │   │                       #   F26: + aulasense-ota.service (estático :8101 → túnel :10064)
 │   ├─ ble/                 # receptor_ble.py (opcional, bleak; fuera de WSL)
