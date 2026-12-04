@@ -1,6 +1,8 @@
 # Temporales (regla dura: siempre en .tmp/, nunca %TEMP%/AppData)
 .tmp/
 *.log
+# Configuración de herramienta local (no es parte del proyecto)
+.commandcode/
 # Artefactos de cobertura (F8: gate en tools/coverage_gate.ps1)
 .coverage
 .coverage.*
