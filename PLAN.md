@@ -1640,3 +1640,245 @@ a1+a2+b), no antes. c1 no necesita valores de .env (compile-check con pass vací
 7. **Credenciales:** el modelo NUNCA asigna contraseñas; admin/upload se generan por código
    (reset_admin/gen_firmware_config) al .env único; la pass canónica del AP la fijó el dueño
    ("itse-aulasense") y vive en .env + NOTES por su orden explícita.
+
+
+## 14. F28 — ALERTAS POR WHATSAPP ANTE PELIGRO DETECTADO POR clef-flash (orden del dueño, 2026-12-06)
+
+Alcance: cuando la decisión de aula marca **peligro**, AulaSense envía un mensaje de WhatsApp
+**texto + foto de evidencia** al número del dueño, con cooldown de 5 minutos por dispositivo.
+Método fijado por el dueño: **Baileys** (`@whiskeysockets/baileys` 7.1.0, protocolo WhatsApp Web no
+oficial, vinculación por QR desde su móvil). **Corrección de alcance en vigor (orden del dueño):**
+**TODO el despliegue vive en WSL `debian-aulasense`**; NADA se instala, se ejecuta ni se deja en Windows.
+La opción (B) «puente Node en Windows» queda DESCARTADA. El único rol de Windows es lanzar `wsl.exe`.
+
+### 14.1 Decisiones D-F28-1..15 (con evidencia)
+
+**D-F28-1 · Ubicación del puente Node: DENTRO de WSL, Node 24 LTS por tarball en `/home/aulasense/node` (sin sudo).**
+Opción A adoptada con carácter definitivo. Justificación: (a) orden del dueño; (b) un solo host = un solo
+perímetro: la opción B exigía cruzar la frontera WSL→Windows con bind no-loopback + regla de firewall
+(más frágil y con el puente fuera del host que ya audita `/api/salud`); (c) dashboard y puente comparten
+loopback de la VM, así que el puente **nunca** necesita salir a la red; (d) systemd de la distro ya es el
+runtime primario de las otras 4 units. **Tarball y no nvm** porque systemd necesita una ruta ABSOLUTA
+estable (nvm la da versionada `~/.nvm/versions/node/vX/bin/node` y depende de un shell de login) y porque
+**`git` NO existe en la distro** (el instalador de nvm lo usa como primera vía).
+**TRAMPA VERIFICADA (2026-12-06, `.tmp/f28_sondeo2.sh`):** dentro de WSL `command -v npm` →
+`/mnt/c/Program Files/nodejs/npm` y `npm --version` → **11.20.0 funciona**, ejecutando el `node.exe` de
+Windows por interop, mientras `command -v node` → **AUSENTE**. Un `npm install` «a pelo» instalaría con el
+Node de Windows: violación directa de la orden del dueño. **Regla dura de la fase:** todo comando usa rutas
+absolutas `/home/aulasense/node/bin/{node,npm}` y ANTES se verifica `node -p process.platform` === `linux`.
+
+**D-F28-2 · Disparador de la alerta: consumidor SEPARADO, nunca dentro de `clef.py`.**
+Worker propio (`server/whatsapp/alertas.py` + `tools/wa_alertas.py` + unit `aulasense-alertas.service`) que
+lee decisiones YA confirmadas en BD. Evidencia: (1) `clef.py` es el worker de la API de pago con rate limits
+y ToS propios (reglas 13/16): acoplarle I/O de un tercero añade latencia y superficie de fallo al pipeline
+de decisión; (2) el flujo de `clef.py:980-1249` es claim→llamada→parseo→guardado→`registrar_uso` y un fallo
+de WhatsApp lo retrasaría o rompería (requisito explícito del dueño); (3) fail-closed exige leer
+`decision_estado='hecho'` + `decision_peligro` NO NULL **ya confirmados** (`clef.py:1230-1247` deja el resto
+de `decision_*` en NULL cuando la llamada falla): un consumidor es intrínsecamente más seguro que actuar
+dentro del writer; (4) el proyecto ya separa efectos en workers independientes (visión ≠ clef); (5) el
+cooldown/lookback/reintentos pertenecen al dominio de alertas, no al de decisión; (6) permite apagar o
+actualizar el puente sin tocar la decisión ni la ingesta.
+
+**D-F28-3 · `noul_peligro` en la MISMA llamada a clef-flash (coste $0 extra) + columna `decision_peligro`.**
+`construir_questions()` (`clef.py:646`) gana una 5ª clave `noul_peligro` (misma forma que `noul_calidad`,
+que es el noul SIN `criteria`, `clef.py:668-674`); `parsear_respuesta` (`clef.py:746`) lee
+`answers["noul_peligro"]["noul"]` → nuevo campo `peligro: float|None` en `RespuestaClef` (`clef.py:226-241`);
+`_guardar_decision` (`clef.py:580-602`) escribe la columna nueva. **Si la respuesta no trae la clave,
+`peligro=None` y `ok` NO cambia** (la decisión sigue siendo válida): el fail-closed vive en el consumidor
+(NULL = no se alerta). Motivo: convertir un dato ausente en fallo de decisión rompería el pipeline y la
+suite. `verificar_esquema` (`clef.py:397-416`) debe exigir la columna nueva.
+
+**D-F28-4 · Esquema: 1 columna + 2 tablas, DDL SOLO en `server/ingesta/esquema.py`, añadido al final de `migrar_esquema_f26`.**
+Precedente exacto: el bloque F27 (`esquema.py:1277-1289`) y el bucle de tablas (`esquema.py:1269-1272`);
+patrón ALTER idempotente (`esquema.py:1226-1237`) con `columnas_tabla()` (`esquema.py:820`).
+`decision_peligro REAL` va **NULLABLE** (las 228 filas vivas no necesitan DEFAULT; una `NOT NULL` sin DEFAULT
+haría fallar el ALTER). **NO se toca `PRAGMA user_version`**: el sello 26 es del respaldo del dashboard
+(`app.py:363`, leído `:427`, sellado `:434`) y la BD viva ya está sellada; por eso el dashboard lee F28 de
+forma **defensiva** con `_tabla_existe` (`app.py:1315`) y `_columnas_de` (`app.py:1322`) y degrada a
+`sin-dato` en vez de 500. La ingesta (writer único) aplica la migración en cada arranque (`ingesta_mqtt.py:437`).
+
+**D-F28-5 · Fuente de verdad del número destino: semilla en `.env` + override en caliente persistido por el puente.**
+`AULASENSE_WA_DESTINO` (E.164) es la semilla; el dashboard puede sobrescribirlo y el puente lo persiste en
+`~/aulasense-datos/whatsapp-config.json` (600). Precedencia: **override > `.env`**. Motivo técnico
+decisivo: con `EnvironmentFile=` los valores del `.env` entran en `os.environ` al arrancar y `valor_env()`
+los prioriza (`cliente.py:378-388`), así que **editar el `.env` desde el dashboard no tendría efecto hasta
+reiniciar**; y el dashboard **no puede escribir la BD canónica** (writer único = ingesta). Además **el
+puente es el único que resuelve el destino: el worker Python nunca lee, guarda ni loguea el número**
+(dato personal). `DELETE /config/destino` vuelve a la semilla del `.env`.
+
+**D-F28-6 · El dashboard NO escribe en la BD canónica.** El historial de alertas lo escribe SOLO el worker
+de alertas; los envíos de prueba se registran en el log del propio puente (`GET /pruebas`). Así se conserva
+el invariante «dashboard = lector SQLite» (así lo describe su unit) y se evita tener dos writers sobre la
+misma tabla.
+
+**D-F28-7 · El QR es una credencial de facto: re-autenticación + ventana temporal, y NO un chequeo de loopback.**
+El QR se sirve SOLO por el proxy autenticado del dashboard; el puente bindea `127.0.0.1` y ningún túnel lo
+publica. Para abrir la ventana de vinculación hay que **re-autentar con la password admin**
+(`POST /api/whatsapp/vincular`), la ventana dura 120 s, la respuesta lleva `Cache-Control: no-store` y el
+intento se audita. **Nota honesta:** un control «solo si el cliente es loopback» NO sirve — el conector del
+túnel `pub-aulasense-8100` corre DENTRO de la distro, así que el tráfico público llega al dashboard como
+loopback. Por eso el control real es re-auth + ventana + auditoría, y se documenta la **vía endurecida
+alternativa**: vincular por terminal dentro de WSL (QR en ASCII), sin pasar por HTTP.
+
+**D-F28-8 · Cooldown de 5 minutos POR DISPOSITIVO (no por imagen), persistido, + topes anti-spam.**
+`MAX(enviado_ms)` por `device_id` con `estado='enviada'` en `alertas_whatsapp`; además
+`AULASENSE_WA_MAX_HORA=6` y `AULASENSE_WA_MAX_INTENTOS=3`. Coherente con la regla 16 (todo lo que sale
+fuera lleva límite configurable y medible).
+
+**D-F28-9 · Cero alertas retroactivas.** Suelo duro `activado_ts_ms` en la tabla de estado (se sella al
+activar la función) + ventana `AULASENSE_WA_LOOKBACK_MIN=60`. Motivo: la BD viva tiene **228 filas** en
+`imagenes` (208 con `decision_etiqueta`, 172 con `decision_cubre`; medido 2026-12-06, NO las «81 fotos» del
+brief) y activar la función no puede disparar 200 mensajes de golpe.
+
+**D-F28-10 · Excepción EXPLÍCITA de privacidad: la foto de evidencia SALE del perímetro local.**
+El destino final deja de ser solo el servidor del proyecto: pasa por WhatsApp/Meta hacia el móvil del
+docente. Autorizado por el dueño; queda escrito en SPEC §17 y AGENTS.md con sus controles: opt-in
+(`AULASENSE_WA_ACTIVADO=n` por defecto), solo ante `peligro >= umbral`, cooldown por dispositivo, tope por
+hora, apagable en caliente, sin caras-ML (regla 2 intacta en lo demás) y mensaje sin datos personales
+identificables. El texto dice «posible peligro», nunca «peligro confirmado» (regla 11).
+
+**D-F28-11 · Unit `aulasense-whatsapp.service` de SISTEMA (no `--user`), con `Restart=always` + `RestartPreventExitStatus=78`.**
+`Restart=always` es orden del dueño; el riesgo de bucle ante una sesión desvinculada (401) se corta con
+`RestartPreventExitStatus=78` (código de salida propio «sesión desvinculada, requiere QR») y con
+`StartLimitIntervalSec`/`StartLimitBurst` como las otras units. Unit de sistema por coherencia con las 4
+existentes y para no depender de `loginctl enable-linger` (`systemctl --user` responde `running`, pero el
+patrón del proyecto es de sistema). `User=aulasense`, `EnvironmentFile=/home/aulasense/aulasense/.env`,
+`WorkingDirectory=/home/aulasense/aulasense`, `UMask=0077`, `ExecStart=/home/aulasense/node/bin/node server/whatsapp/puente.mjs`.
+
+**D-F28-12 · La sesión de Baileys es un SECRETO de facto.** Vive en `~/aulasense-datos/whatsapp-auth/`
+(dir 700, ficheros 600 vía `UMask=0077` + chmod explícito), fuera del repo, gitignored por defensa en
+profundidad, nunca impresa ni servida, y se BORRA al desvincular (`sock.logout()` no borra el store local).
+Preferencia por `useSqliteAuthState` (oficial en 7.1.0; `useMultiFileAuthState` está `@deprecated`) con
+**fallback documentado** a multi-fichero si `better-sqlite3` no trae prebuilt para el Node instalado.
+
+**D-F28-13 · Cero dependencias Python nuevas.** El cliente del puente usa `httpx==0.28.1`, ya presente en
+`server/requirements.txt` y `server/requirements-linux.txt`. El código Python **no importa nada de Node**,
+así que la suite sigue corriendo en los dos runtimes (py3.13 WSL / py3.15 Windows).
+
+**D-F28-14 · Tests: los que necesitan el puente hacen SKIP limpio; los puros corren siempre.**
+Contrato: tests de integración contra `127.0.0.1:8105` con `pytest.skip` si el puerto no responde; tests
+puros con el cliente del puente mockeado (monkeypatch) que corren en ambos runtimes. `test_shape_del_request`
+(`test_clef_f26.py:750-770`) compara el conjunto EXACTO de preguntas: **actualizarlo a 5 claves es parte del
+criterio de término**, no un efecto secundario.
+
+**D-F28-15 · El rsync documentado debe excluir `node_modules` ANTES del primer `npm install`.**
+`README_wsl.md:67` usa `rsync -a --delete`; sin `--exclude 'server/whatsapp/node_modules'` el siguiente
+sync **borraría** los módulos instalados en WSL. Se añade el exclude y se verifica con `--dry-run`.
+
+### 14.2 MAPA DE FASES F28 (agente → sub-despachos → herramientas → entregable → criterio → deps → background)
+
+Propiedad de archivos **disjunta** entre fases paralelas (regla de paralelismo del proyecto). Rutas fijadas
+por decisión para que las fases de docs no dependan de las de código: puente = `server/whatsapp/puente.mjs`,
+worker = `tools/wa_alertas.py`, node = `/home/aulasense/node/bin/node`, puerto = `8105`.
+
+| Fase | Agente | Sub-despachos | Herramientas | Entregable | Criterio de término (verificable) | Deps | bg |
+|---|---|---|---|---|---|---|---|
+| F28-0 · Andamiaje + commit | `@0-orchestrator` (manos propias) | — | git | commit del andamiaje F28 | `git status` limpio y `git log -1` con el andamiaje; tag `checkpoint-pre-whatsapp` intacto | — | no (manos propias) |
+| F28-1 · Preflight WSL + Node | `@1-executor` | `@2-analyst` si un ⚠️ de Baileys no se resuelve | bash/read/edit | Node 24 en `/home/aulasense/node`; `server/whatsapp/package.json` + `package-lock.json`; `.tmp/f28_preflight.md` | dentro de WSL: `node -p process.platform` = `linux`; `node --version` >= 22; `npm ci` OK con ruta absoluta; `better-sqlite3` carga (o fallback documentado); los 10 ⚠️ de `.tmp/research_baileys.md` resueltos con evidencia; **ningún binario de Windows usado** | — | **SI** |
+| F28-2 · Esquema F28 | `@3-coder` | — | edit/bash | `server/ingesta/esquema.py` (columna + 2 tablas), `server/tests/test_esquema_f28.py` | `pytest server/tests/test_esquema_f28.py -q` verde; 2ª pasada de migración con `columnas_nuevas == []` y `tablas_nuevas == []`; BD simulada con filas previas migra sin error; `user_version` SIN tocar | — | **SI** |
+| F28-3 · Puente Node (Baileys) | `@4-coder-hard` (instancia A) | — | edit/bash/webfetch | `server/whatsapp/` (`puente.mjs`, `README.md`, `package.json`) | `node --check` OK; arranca con bind `127.0.0.1:8105`; `curl` sin token → 401; `GET /salud` → JSON con `estado`; `GET /qr` → data-URL PNG o 409; `PUT /config` con E.164 inválido → 422; el log NO contiene el token ni el número | F28-1 | **SI** |
+| F28-4 · `noul_peligro` en clef | `@4-coder-hard` (instancia B) | — | edit/bash | `server/vision/clef.py` (pregunta + parseo + guardado + `verificar_esquema`), `server/tests/test_clef_f26.py` (actualizado), `server/tests/test_clef_f28.py` | suite completa verde en WSL; `test_shape_del_request` con 5 claves; `RespuestaClef.peligro` poblado; `decision_peligro` escrito en BD; ausencia de la clave en `answers` → `ok` intacto y `peligro=None` | F28-2 | **SI** |
+| F28-5 · Worker de alertas | `@3-coder` | — | edit/bash | `server/whatsapp/__init__.py`, `alertas.py`, `puente_cliente.py`, `tools/wa_alertas.py`, `server/tests/test_alertas_f28.py` | tests puros (puente mockeado) verdes en WSL: umbral, fail-closed, cooldown por dispositivo, lookback/suelo `activado_ts_ms`, tope/hora, reintentos; `import` sin nada de Node; sin número de destino en logs ni en BD | F28-2 | **SI** |
+| F28-6 · Dashboard proxy + panel | `@3-coder` | — | edit/bash | `server/dashboard/app.py`, `static/index.html`, `static/app.js`, `server/tests/test_whatsapp_f28.py` | endpoints `/api/whatsapp/*` con 200-con-sesión / 401-sin; 422 en E.164 inválido; `sin-dato` si el puente no responde (nunca 500); panel con `data-tab="whatsapp"` y `cargarWhatsapp()`; **cero `innerHTML`**; check `whatsapp` en `/api/salud`; suite completa verde | F28-2 | **SI** |
+| F28-7 · Units + docs operativas | `@6-office` | — | edit (md) | `server/deploy/aulasense-whatsapp.service`, `aulasense-alertas.service`, `server/deploy/README_wsl.md`, `docs/NOTES_operacion.md`, `AGENTS.md` | `systemd-analyze verify` sin salida (lo ejecuta F28-8); `README_wsl.md` con el exclude de `node_modules` en el rsync; NOTES con instalación de Node, arranque, escaneo del QR y rotación del número — **todo con comandos dentro de la distro**; AGENTS con la excepción de privacidad | — | **SI** |
+| F28-8 · Instalación + vinculación + E2E | `@1-executor` (+ **dueño** para el QR) | — | bash | units instaladas y activas; sesión vinculada; alerta real recibida | dentro de WSL: `systemctl is-active aulasense-whatsapp aulasense-alertas` = active; `/api/salud` con `whatsapp` verde; **alerta de prueba recibida en el móvil**; 2 decisiones reales con peligro → 1 enviada + 1 en cooldown; historial visible en el panel; `journalctl` sin token ni número | F28-1, F28-3, F28-5, F28-6, F28-7 | **SI** |
+| F28-9 · GATE | `@2-analyst` + `@12-external-auditor` (despacho DIRECTO del orquestador) | skills `seguridad`/`devops`/`documentacion` vía `@1-executor` | lectura/auditoría | informes de gate | sin hallazgos CRITICO/ALTO abiertos: puente no expuesto, token no impreso, opt-in respetado, sin escrituras del dashboard en la BD, sin regresión de tests | F28-8 | **SI** |
+| F28-10 · Cierre | `@0-orchestrator` (manos propias) | — | git | commit final + bitácora | `git status` limpio; checklist con todos los `[x]` verificados en disco; bitácora actualizada | F28-9 | no (manos propias) |
+
+**Bloques de paralelismo:**
+- **G1 (independientes, un solo bloque, todas en background):** F28-1, F28-2, F28-7.
+- **G2 (deps F28-1 / F28-2):** F28-3 (deps F28-1) ∥ F28-4 (deps F28-2) ∥ F28-5 (deps F28-2) ∥ F28-6 (deps F28-2).
+- **G3 (cadena):** F28-8 (deps G2 + F28-7) → F28-9 (GATE) → F28-10 (manos propias).
+- No hay solapamiento de archivos entre F28-2/3/4/5/6: `esquema.py`+test · `server/whatsapp/puente.mjs` ·
+  `clef.py`+tests · `server/whatsapp/alertas.py`+`tools` · `dashboard/*`. F28-7 solo escribe `.md` y `.service`.
+- F28-5 y F28-6 desarrollan contra el **contrato escrito en SPEC §17** (no contra el puente real): por eso
+  pueden ir en paralelo con F28-3. La verificación E2E real se hace una sola vez, en F28-8.
+
+### 14.3 Supuestos nuevos F28 (S-F28-1..7, numerados, visibles)
+
+- **S-F28-1:** el dueño tiene un número de WhatsApp vinculable (preferiblemente **dedicado**, no el personal) y un móvil a mano para escanear el QR en F28-8.
+- **S-F28-2:** `cloudflare/clef-flash` acepta una 5ª pregunta `noul_peligro` en la misma llamada sin cambiar el contrato de `answers` (se verifica con una llamada real de Paso 0 en F28-4; si no la acepta, la fase se detiene y se reporta).
+- **S-F28-3:** la distro tiene salida a `registry.npmjs.org` (verificado HTTP 200 el 2026-12-06) y a los servidores de WhatsApp.
+- **S-F28-4:** `AULASENSE_WA_DESTINO` lo fija el dueño (nunca el modelo). Hasta entonces el puente arranca sin destino y `/enviar` responde 422.
+- **S-F28-5:** el volumen esperado es bajo (tope 6/hora), coherente con el riesgo de baneo del protocolo no oficial.
+- **S-F28-6:** la BD viva (228 filas) solo recibe cambios aditivos de la migración; no se reescribe ninguna fila.
+- **S-F28-7:** la sesión de Baileys sobrevive a reinicios de la VM (reconecta sin QR si las credenciales están en disco).
+
+### 14.4 Riesgos nuevos R-F28-1..15 → mitigación (cada uno con paso en el checklist)
+
+| # | Riesgo | Mitigación |
+|---|---|---|
+| R-F28-1 | **`npm`/`node` de Windows filtrado en WSL** (verificado): un `npm install` a pelo usa `node.exe` | rutas absolutas `/home/aulasense/node/bin/*`; assert `process.platform === 'linux'`; `ExecStart` absoluto en la unit |
+| R-F28-2 | `better-sqlite3` sin prebuilt para el Node instalado | preflight F28-1 lo decide; fallback documentado a `useMultiFileAuthState`; hay `gcc`/`g++`/`make`/`python3` en la distro si compila |
+| R-F28-3 | **Miniatura de imagen sin `sharp`/`jimp` → `Boom`** (puede abortar el envío) | preflight verifica un envío real; fallback `jimp` (JS puro) |
+| R-F28-4 | **Baneo de la cuenta** (protocolo no oficial, ToS) | número dedicado, UN destino, cooldown 300 s, tope 6/hora, máx 3 intentos, sin bucles, opt-in, documentado sin adornos |
+| R-F28-5 | **QR = credencial** accesible con una sesión del dashboard comprometida (y el túnel llega como loopback) | re-auth con password admin + ventana de 120 s + `no-store` + auditoría + vía endurecida por terminal |
+| R-F28-6 | `test_shape_del_request` y `verificar_esquema` rompen tests existentes | pasos explícitos en F28-4 (5 claves + columna en `_crear_db`); suite completa como criterio |
+| R-F28-7 | Sello `user_version=26` del respaldo del dashboard | NO se toca; el dashboard lee F28 de forma defensiva (`_tabla_existe`/`_columnas_de`) |
+| R-F28-8 | **`rsync --delete` borra `node_modules`** en el siguiente sync | `--exclude 'server/whatsapp/node_modules'` en `README_wsl.md` ANTES del primer `npm install` + verificación con `--dry-run` |
+| R-F28-9 | La foto sale del perímetro local (privacidad) | D-F28-10: opt-in, solo ante peligro, cooldown, tope, apagable, sin caras-ML, escrito en SPEC y AGENTS |
+| R-F28-10 | Dos writers sobre `alertas_whatsapp` | el dashboard NO escribe (D-F28-6); el worker usa `UNIQUE(imagen_id)` + `BEGIN IMMEDIATE` + una sola unit |
+| R-F28-11 | Dos instancias del worker (regla «una pasada a la vez») | `UNIQUE(imagen_id)` + claim por `UPDATE ... WHERE estado IN ('pendiente','cooldown')` + una sola unit |
+| R-F28-12 | Puente caído | el dashboard degrada a `sin-dato`; el worker marca `error` y reintenta dentro del lookback; **jamás** bloquea a clef ni a la ingesta |
+| R-F28-13 | Caídas de WebSocket en WSL2 | `autoConnect` de Baileys + `Restart=always` + check `whatsapp` en `/api/salud` |
+| R-F28-14 | Bucle de reinicio ante sesión desvinculada (401) con `Restart=always` | `RestartPreventExitStatus=78` + `StartLimitIntervalSec`/`StartLimitBurst` |
+| R-F28-15 | Alertas retroactivas sobre las 228 filas decididas | suelo duro `activado_ts_ms` + `AULASENSE_WA_LOOKBACK_MIN` (D-F28-9) |
+
+### 14.5 Trazabilidad de la orden del dueño → fases
+
+| Punto de la orden | Fases |
+|---|---|
+| Todo en WSL, nada en Windows (opción A definitiva) | D-F28-1; F28-1, F28-8; verificado en cada criterio |
+| Node >= 20 (LTS >= 22) en espacio de usuario, instalación reproducible | F28-1, F28-7 |
+| `npm install` con `package.json` + `package-lock.json` en el repo; `node_modules` gitignored | F28-1 (lock), `.gitignore` (ya hecho), F28-7 (rsync) |
+| Unit `aulasense-whatsapp.service` con `Restart=always`, `EnvironmentFile` y `WorkingDirectory` | F28-7, F28-8 |
+| Sesión Baileys en `~/aulasense-datos/whatsapp-auth/` (700/600), QR solo por el proxy autenticado, bind `127.0.0.1` | D-F28-12, D-F28-7; F28-3, F28-8 |
+| Ningún paso exige npm/node/Python en Windows; verificaciones dentro de WSL | todos los criterios de término |
+| Python puro sin dependencias de Node en `import`; tests con SKIP limpio + tests puros | D-F28-13, D-F28-14; F28-5, F28-6 |
+| `NOTES_operacion.md` y `README_wsl.md` con Node, arranque, QR y rotación del número | F28-7 |
+| QR en el dashboard con estado y reconexión | F28-3, F28-6, F28-8 |
+| Número destino editable con validación E.164 | D-F28-5; F28-3, F28-6 |
+| Botón «enviar alerta de prueba» | F28-3, F28-6, F28-8 |
+| Historial de últimas alertas (hora, imagen, estado, motivo) | F28-2 (tabla), F28-5 (escritura), F28-6 (panel) |
+| Mensaje texto + foto, cooldown 5 min por dispositivo | D-F28-8; F28-5, F28-8 |
+| `noul_peligro` en la misma llamada, umbral configurable, fail-closed | D-F28-3; F28-4, F28-5 |
+| DDL solo en `esquema.py`, idempotente, compatible con la BD poblada | D-F28-4; F28-2 |
+| No romper los 490 tests + tests nuevos | D-F28-14; F28-2, F28-4, F28-5, F28-6 |
+| Frontend sin build, `esc()`/`textContent`, dark mode | F28-6 |
+| Excepción de privacidad documentada (la foto sale del perímetro) | D-F28-10; F28-7 (AGENTS/SPEC) |
+
+### 14.6 Qué necesita F28 del orquestador (orden de despacho)
+
+1. **F28-0 (manos propias):** commit del andamiaje (PLAN §14, SPEC §17, `.env.example`, `.gitignore`,
+   checklist, `.tmp/plan_f28_whatsapp.md`). El tag `checkpoint-pre-whatsapp` ya existe como punto de retorno.
+2. **LANZAR [G1] en un solo bloque, todo en background:** F28-1 (`@1-executor`), F28-2 (`@3-coder`),
+   F28-7 (`@6-office`). Entregar al ejecutor de F28-1 la ruta del repo WSL y la advertencia explícita de la
+   trampa `npm` de Windows (R-F28-1).
+3. **Al llegar G1:** verificar en disco y lanzar **[G2]** en un bloque: F28-3 (`@4-coder-hard` A) ∥ F28-4
+   (`@4-coder-hard` B) ∥ F28-5 (`@3-coder`) ∥ F28-6 (`@3-coder`). Los dos `@4-coder-hard` van sobre archivos
+   disjuntos (`server/whatsapp/` vs `server/vision/clef.py`): NO se solapan.
+4. **F28-8** (cadena, con el dueño presente para el QR): instalar units, vincular, E2E con alerta real. Es la
+   única fase que necesita al humano: si el dueño no puede escanear el QR, TODO lo demás queda hecho y
+   verificado salvo el envío real — se documenta como pendiente honesto, no se simula.
+5. **F28-9 (GATE):** `@2-analyst` (auditoría de código/seguridad) + `@12-external-auditor` despachado
+   **DIRECTO** por el orquestador (no bajo el ejecutor: `subagent_depth`). Gate `devops` SÍ aplica (hay units
+   systemd nuevas); `bd` NO aplica (no hay migraciones destructivas: F28 es 100 % aditivo).
+6. **F28-10 (manos propias):** commit final + bitácora + checklist verificado en disco.
+7. **Credenciales:** el modelo NUNCA asigna valores: `AULASENSE_WA_TOKEN` se genera por código
+   (`secrets.token_hex(16)`) y se escribe en el `.env` de la distro sin imprimirlo; `AULASENSE_WA_DESTINO` lo
+   pone el dueño (por el dashboard o por el `.env`); la sesión de Baileys la crea el propio puente.
+
+### 14.7 Hechos del terreno que CORRIGEN el brief (medidos 2026-12-06)
+
+- `imagenes` tiene **228 filas** (no 81): 228 con `decision_estado`, 208 con `decision_etiqueta`, 172 con
+  `decision_cubre`. Cualquier `NOT NULL` nuevo sin DEFAULT haría fallar el ALTER.
+- **No existe CLI `sqlite3` ni `git` en la distro** (verificado). El código se versiona en el repo de Windows
+  y se sincroniza con el rsync documentado (`README_wsl.md:67`); el `package-lock.json` se genera en WSL y
+  **se copia de vuelta** al repo de Windows para que el orquestador lo commitee.
+- **No hay `~/.nvm` ni `~/.local`** en la distro; `curl`, `tar`, `xz`, `gcc`, `g++`, `make`, `python3` sí.
+- Puertos libres verificados: **8105** (elegido), 8106, 8120, 8130. Ocupados: 8000, 8001, 8080, 8100, 8101, 9119.
+- `systemctl --user is-system-running` → `running`, pero se usa unit de **sistema** (D-F28-11).
+- La distro es `x86_64` con glibc 2.41 → el tarball linux-x64 de Node 24 es compatible.
+- `server/deploy/` en WSL tiene un fichero extra (`distro-8100`) que no está en el repo de Windows: el rsync
+  con `--delete` lo borraría. **Verificar con `--dry-run` antes de sincronizar** (y no borrar nada que el
+  dueño tenga solo en la distro).

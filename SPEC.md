@@ -1244,3 +1244,400 @@ Windows host = fallback (py3.15) + CLI wsl-port + tools (gen_config, lee_serial,
 8. **Honestidad:** GT fotográfico=0 en sesion_2b/3b → distribución, NO recall; fila ts_ms absurdo
    documentada+filtrada SIN editar BD; costes Credits MEDIDOS; motion≠presencia; HTTP+SHA256 sin TLS
    declarado; pass AP = capacidad local publicada por orden explícita del dueño (trade-off anotado).
+
+
+## 17. F28 — Alertas por WhatsApp ante peligro (Baileys en WSL; PLAN §14)
+
+Especificación técnica de la fase. Decisiones: PLAN §14.1 (D-F28-1..15). **Todo el runtime vive en WSL
+`debian-aulasense`**; ningún paso exige `node`, `npm` ni Python en Windows (D-F28-1).
+
+### 17.1 Contrato de la pregunta `noul_peligro` (misma llamada a clef-flash, coste $0 extra)
+
+`construir_questions()` (`server/vision/clef.py:646`) pasa de 4 a **5 claves**. La nueva es un `noul`
+**sin `criteria`** (misma forma que `noul_calidad`, `clef.py:668-674`) y **SÍ lleva `_ANTI_INYECCION`**
+(`clef.py:164-167`), porque la imagen es entrada no confiable y esta pregunta dispara una acción externa:
+
+```python
+"noul_peligro": {
+    "type": "noul",
+    "instructions": (
+        "¿La imagen muestra una situación de PELIGRO para las personas del aula: incendio o humo, "
+        "persona caída o inmóvil en el suelo, evacuación, objeto peligroso, agresión física o arma? "
+        "Responde a la probabilidad de que SÍ. Si la imagen está degradada, borrosa o no permite "
+        "juzgarlo, responde a una probabilidad BAJA."
+    ) + _ANTI_INYECCION,
+}
+```
+
+Respuesta esperada (`answers`): `{"noul_peligro": {"type": "noul", "noul": <float 0..1>}}`.
+
+Parseo (`parsear_respuesta`, `clef.py:746`) → nuevo campo en el dataclass `RespuestaClef` (`clef.py:226-241`):
+
+| Situación | Resultado | `ok` |
+|---|---|---|
+| `answers["noul_peligro"]["noul"]` es número | `peligro = _float(valor)` | **intacto** |
+| falta la clave, no es dict, o no trae `noul` numérico | `peligro = None` | **intacto** (NO es un fallo de decisión) |
+
+Escritura: `_guardar_decision(..., peligro=resp.peligro)` (`clef.py:580-602`) añade `decision_peligro` al
+`UPDATE`. `verificar_esquema` (`clef.py:397-416`) exige la columna nueva en `COLUMNAS_DECISION_REQUERIDAS`.
+
+**Por qué `ok` no cambia:** un dato ausente no puede invalidar la decisión de aula (rompería el pipeline y
+la suite). El fail-closed vive en el consumidor: `decision_peligro IS NULL` ⇒ **no se alerta** (§17.2).
+
+### 17.2 Umbral y fail-closed (la alerta NUNCA se dispara por un dato ausente o fallido)
+
+`AULASENSE_WA_UMBRAL_PELIGRO` (default `0.60`). Una fila es candidata solo si cumple **TODO** esto
+(predicado SQL exacto del worker):
+
+```sql
+SELECT i.id, i.device_id, i.ts_ms, i.ruta, i.hash_sha256, i.imagen_purgada,
+       i.decision_etiqueta, i.decision_peligro, i.decision_actividad,
+       i.decision_ts_ms, i.decision_modelo, i.decision_confianza
+FROM imagenes i
+WHERE i.decision_estado = 'hecho'
+  AND i.decision_peligro IS NOT NULL
+  AND i.decision_peligro >= :umbral
+  AND i.decision_etiqueta IS NOT NULL
+  AND i.decision_etiqueta <> 'IMAGEN_DEGRADADA'
+  AND COALESCE(i.decision_modelo, '') <> 'local'
+  AND i.decision_ts_ms >= :suelo_ms          -- alertas_whatsapp_estado.activado_ts_ms
+  AND i.decision_ts_ms >= :lookback_ms       -- ahora_ms - AULASENSE_WA_LOOKBACK_MIN*60000
+  AND NOT EXISTS (SELECT 1 FROM alertas_whatsapp a WHERE a.imagen_id = i.id)
+ORDER BY i.decision_ts_ms ASC, i.id ASC
+LIMIT :limite;
+```
+
+Condiciones que **impiden** la alerta (fail-closed, cada una es un caso de test):
+
+| # | Condición | Por qué |
+|---|---|---|
+| 1 | `decision_estado <> 'hecho'` (error / pendiente / procesando / omitido) | un fallo de clef deja el resto de `decision_*` en NULL (`clef.py:1230-1247`); `error` no vuelve a la cola |
+| 2 | `decision_peligro IS NULL` | incluye «la API no devolvió la pregunta» y «la llamada falló»: NULL **nunca** se lee como «sin peligro» ni como «con peligro» |
+| 3 | `decision_peligro < umbral` | por debajo del umbral no se molesta al docente |
+| 4 | `decision_etiqueta = 'IMAGEN_DEGRADADA'` | imagen no apta para juzgar |
+| 5 | `decision_modelo = 'local'` | decisión local sin llamada al modelo (DEGRADADA local): no es un juicio del modelo |
+| 6 | `decision_ts_ms < activado_ts_ms` | suelo duro: **cero alertas retroactivas** sobre las 228 filas ya decididas (D-F28-9) |
+| 7 | `decision_ts_ms < ahora - lookback` | acota reintentos y evita resurrect filas viejas |
+| 8 | `AULASENSE_WA_ACTIVADO <> 'y'` | opt-in: el worker no lee, no inserta y no envía **nada** |
+
+**Excepción deliberada al fail-closed (a favor de la seguridad):** si la decisión es válida pero la foto no
+está (`imagen_purgada = 1` o el fichero no existe), **SÍ se alerta, en texto solo**, con el motivo
+`sin_foto` en el historial. Perder una alerta de peligro por una foto purgada sería peor que enviarla sin
+foto.
+
+### 17.3 Esquema de BD nuevo (DDL canónico SOLO en `server/ingesta/esquema.py`)
+
+Todo se añade **al final de `migrar_esquema_f26`** (`esquema.py:1213`), con el patrón idempotente de
+`esquema.py:1226-1237` y el bucle de tablas de `esquema.py:1269-1272` (precedente F27: `esquema.py:1277-1289`).
+**NO se toca `PRAGMA user_version`** (el sello 26 es del respaldo del dashboard, `app.py:363`).
+
+```python
+# --- F28 (2026-12-06): alertas WhatsApp ante peligro. 100 % aditivo. ---
+COLUMNAS_F28_IMAGENES: tuple[tuple[str, str], ...] = (
+    ("decision_peligro", "decision_peligro REAL"),   # NULLABLE: las 228 filas vivas no necesitan DEFAULT
+)
+
+_DDL_F28_ALERTAS = """
+CREATE TABLE IF NOT EXISTS alertas_whatsapp (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  device_id TEXT NOT NULL,
+  imagen_id INTEGER NOT NULL REFERENCES imagenes(id),
+  imagen_ts_ms INTEGER,
+  estado TEXT NOT NULL DEFAULT 'pendiente'
+    CHECK(estado IN ('pendiente','enviada','error','omitida','cooldown')),
+  intentos INTEGER NOT NULL DEFAULT 0,
+  enviado_ms INTEGER,
+  peligro REAL,
+  umbral REAL,
+  etiqueta TEXT,
+  mensaje_id TEXT,
+  motivo TEXT,
+  destino_mask TEXT,
+  detalle TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alertas_imagen ON alertas_whatsapp(imagen_id);
+CREATE INDEX IF NOT EXISTS idx_alertas_ts ON alertas_whatsapp(ts_ms);
+CREATE INDEX IF NOT EXISTS idx_alertas_estado ON alertas_whatsapp(estado);
+CREATE INDEX IF NOT EXISTS idx_alertas_dev_env ON alertas_whatsapp(device_id, enviado_ms);
+"""
+
+_DDL_F28_ALERTAS_ESTADO = """
+CREATE TABLE IF NOT EXISTS alertas_whatsapp_estado (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  ts_ms INTEGER NOT NULL,
+  activado_ts_ms INTEGER,
+  ultima_pasada_ms INTEGER,
+  alertas_enviadas INTEGER NOT NULL DEFAULT 0,
+  detalle TEXT
+);
+"""
+```
+
+Semántica de las columnas:
+
+- `UNIQUE(imagen_id)` = dedupe **permanente**: una imagen se evalúa una sola vez, aunque el worker se
+  reinicie o haya dos instancias (R-F28-10/11).
+- `estado`: `pendiente` (creada, sin enviar) · `enviada` (WhatsApp confirmó) · `error` (fallo del puente o
+  de WhatsApp; reintentable mientras `intentos < AULASENSE_WA_MAX_INTENTOS` y esté en el lookback) ·
+  `omitida` (descartada con motivo, p. ej. destino sin WhatsApp) · `cooldown` (frenada por el cooldown del
+  dispositivo; se reintenta en la siguiente pasada).
+- `enviado_ms` + índice `(device_id, enviado_ms)` = **fuente del cooldown** (D-F28-8).
+- `destino_mask` guarda **solo los 4 últimos dígitos** (`***4567`). El número completo **jamás** se escribe en
+  la BD, en un log ni en un doc (D-F28-5).
+- `alertas_whatsapp_estado` (fila única `id=1`, molde de `estado_sistema`) guarda el suelo duro
+  `activado_ts_ms`: se sella con `ahora_ms()` la **primera** vez que el worker corre con
+  `AULASENSE_WA_ACTIVADO=y`, y no se mueve nunca más.
+
+**Writer:** SOLO el worker de alertas escribe en estas dos tablas. El dashboard **no escribe** (D-F28-6).
+El worker abre su propia conexión con `BEGIN IMMEDIATE` (patrón `_transaccion_migracion`,
+`esquema.py:913-949`) y `timeout`/`busy_timeout` explícito.
+
+### 17.4 Contrato REST del puente Node (Baileys) — bind `127.0.0.1:8105`
+
+Servidor `node:http` nativo (cero dependencias extra), **bind `127.0.0.1` SIEMPRE** (`AULASENSE_WA_HOST`;
+el código **rechaza** cualquier host que no sea loopback). Autenticación: `Authorization: Bearer
+<AULASENSE_WA_TOKEN>` en **todas** las rutas, comparada con `crypto.timingSafeEqual`; además se rechaza
+(403) cualquier conexión cuyo remoto no sea loopback (defensa en profundidad). Límite de cuerpo: 256 KB
+(una foto QVGA JPEG ≤64 KB en base64 ≈ 85 KB). El token y el número **nunca** aparecen en el log.
+
+| Método | Ruta | Cuerpo | 2xx | Errores |
+|---|---|---|---|---|
+| GET | `/salud` | — | `200 {ok, node, baileys, estado, qr_disponible, vinculado, destino_mask, uptime_s, ultimo_envio_ms, errores_recientes}` | `401` |
+| GET | `/qr` | — | `200 {qr_data_url, generado_ms, expira_en_s}` (solo dentro de la ventana de vinculación) | `401`, `409 {error:"sin_ventana"}`, `409 {error:"ya_vinculado"}` |
+| POST | `/vincular` | `{}` | `200 {ok, ventana_s}` — abre la ventana y **crea un socket NUEVO** (los refs del QR se agotan y Baileys no reconecta sin login) | `401`, `409 {error:"ya_vinculado"}` |
+| POST | `/desvincular` | `{}` | `200 {ok}` — `sock.logout()` + **borra el store local** | `401`, `409` |
+| GET | `/config` | — | `200 {destino, origen:"override"\|"env"\|"vacio"}` | `401` |
+| PUT | `/config` | `{destino:"+34600123456"}` | `200 {ok, destino, origen:"override"}` | `401`, `422 {error:"e164_invalido"}` |
+| DELETE | `/config/destino` | — | `200 {ok, destino, origen:"env"\|"vacio"}` — vuelve a la semilla del `.env` | `401` |
+| POST | `/enviar` | `{alerta_id, imagen_id, device_id, imagen_b64?, mimetype?, caption, texto}` | `200 {ok, mensaje_id, enviado_ms}` | `401`, `409 {error:"no_conectado"}`, `422 {error:"destino_invalido"}`, `422 {error:"sin_destino"}`, `413`, `502 {error:"whatsapp"}` |
+| POST | `/enviar-prueba` | `{texto?}` | `200 {ok, mensaje_id, enviado_ms}` (texto solo) | `401`, `409`, `422` |
+| GET | `/pruebas` | — | `200 {items:[{ts_ms, ok, mensaje_id, error}]}` (últimas 20) | `401` |
+
+Reglas del puente:
+- **Resolución del destino:** `override` (fichero `AULASENSE_WA_CONFIG_JSON`) > `AULASENSE_WA_DESTINO` (entorno
+  vía `EnvironmentFile`) > vacío (`/enviar` → 422 `sin_destino`).
+- **Envío:** normaliza el destino a dígitos sin `+`, valida con `sock.onWhatsApp(jid)` y usa **el `jid`
+  devuelto**; si `exists` es falso → 422 `destino_invalido`. Envía `sock.sendMessage(jid, {image: buffer,
+  caption, mimetype: 'image/jpeg'})`; sin `imagen_b64` envía solo texto.
+- **Estados:** `conectado` (`connection === 'open'`) · `conectando` · `desvinculado` (401 `loggedOut`: borra el
+  store y **sale con código 78**) · `error`. Ante 403/440/411 también sale con 78. Ante 515
+  (`restartRequired`) reconecta de inmediato. Ante 408/428 deja que `autoConnect` reconecte y **no** crea un
+  segundo socket.
+- **QR:** se regenera en cada evento `qr`; el puente lo expone como `data:image/png;base64,…` con
+  `qrcode@1.5.4` (`QRCode.toDataURL`). Caduca: primer QR ~60 s, siguientes ~20 s.
+- **Persistencia de sesión:** `useSqliteAuthState({dbPath: <AULASENSE_WA_AUTH_DIR>/auth.db})` (oficial en
+  7.1.0; `useMultiFileAuthState` está deprecado) con **fallback documentado** a multi-fichero si
+  `better-sqlite3` no carga en el Node instalado (D-F28-12).
+- **Miniatura:** si el envío de imagen falla por falta de `sharp`/`jimp`, se añade `jimp` (JS puro) y se
+  documenta (R-F28-3).
+
+### 17.5 Contrato de los endpoints del dashboard (proxy autenticado; el navegador NUNCA habla con el puente)
+
+Todos heredan `guardia_sesion` (`app.py:956`, middleware global): sin sesión → `401 {"detail":"sesión
+requerida"}` (o 302 a `/login` en `/`). Los que tienen **efecto externo** llevan guard de Origin
+(`_origen_permitido`, `app.py:559-593`, precedente `POST /api/validacion` `app.py:2344`). Secretos con
+`auth.valor_env`. El dashboard es el **primer cliente HTTP saliente** del proyecto: **timeout obligatorio**
+(5 s en GET, 15 s en POST) y nunca dentro del `lifespan`.
+
+| Método | Ruta | Efecto | Respuesta | Errores |
+|---|---|---|---|---|
+| GET | `/api/whatsapp/estado` | proxy `/salud` + config local | `200 {activado, umbral, cooldown_s, puente:{…}, esquema_f28, alertas_recientes}` | `401`; puente caído → `200` con `puente.estado="sin-dato"` (**nunca 500**) |
+| POST | `/api/whatsapp/vincular` | re-auth + proxy `/vincular` | `200 {ok, ventana_s}` | `401`, `403` (Origin), `403 {detail:"password incorrecta"}`, `409` |
+| GET | `/api/whatsapp/qr` | proxy `/qr` (solo con ventana abierta) | `200 {qr_data_url, expira_en_s}` + `Cache-Control: no-store` | `401`, `409 {detail:"sin ventana de vinculación"}` |
+| POST | `/api/whatsapp/desvincular` | re-auth + proxy `/desvincular` | `200 {ok}` | `401`, `403` |
+| GET | `/api/whatsapp/destino` | proxy `/config` | `200 {destino, origen}` | `401` |
+| PUT | `/api/whatsapp/destino` | valida E.164 **en Python** + proxy `PUT /config` | `200 {ok, destino, origen}` | `401`, `403`, `422 {detail:"E.164 inválido"}` |
+| DELETE | `/api/whatsapp/destino` | proxy `DELETE /config/destino` | `200 {ok, destino, origen}` | `401`, `403` |
+| POST | `/api/whatsapp/prueba` | proxy `/enviar-prueba` | `200 {ok, mensaje_id}` | `401`, `403`, `409`, `422` |
+| GET | `/api/whatsapp/alertas?limite=` | **lee** `alertas_whatsapp` (defensivo) | `200 {limite, filas:[{id, ts_ms, imagen_id, device_id, estado, intentos, enviado_ms, peligro, umbral, etiqueta, motivo}]}` | `401`; tabla ausente → `200 {filas:[], esquema_f28:false}` |
+| GET | `/api/whatsapp/pruebas?limite=` | proxy `/pruebas` | `200 {items}` | `401` |
+
+**Validación E.164 (idéntica en Python y en el puente):** se acepta `+` opcional; se quitan espacios,
+guiones y paréntesis; debe quedar `^[1-9]\d{6,14}$` (7–15 dígitos, el primero 1–9). Cualquier otra cosa →
+`422`. El número se normaliza a `+<dígitos>` antes de enviarlo al puente.
+
+**Re-autenticación (D-F28-7):** `POST /api/whatsapp/vincular` y `/desvincular` exigen la password del admin
+en el cuerpo y la verifican con el mismo mecanismo que `POST /login` (`auth`), **sin** crear sesión nueva.
+El intento se audita. El QR solo se sirve mientras la ventana (120 s) está abierta y con
+`Cache-Control: no-store`.
+
+### 17.6 Mensaje de WhatsApp
+
+Texto (caption de la foto), ≤500 caracteres, **sin datos personales identificables**, con framing honesto
+(regla 11: el clasificador da una probabilidad, no una certeza):
+
+```
+⚠️ AulaSense — posible peligro en el aula
+Dispositivo: <device_id>
+Hora: <HH:MM> (local) · <ts_ms>
+P(peligro): <0.82> (umbral <0.60>)
+Escena: <decision_etiqueta> · Actividad: <decision_actividad>
+Foto: evidencia adjunta (imagen <id>)
+Verifica en el dashboard antes de actuar. Enviado automáticamente por AulaSense (F28).
+```
+
+Variante **sin foto** (foto purgada o ausente): el mismo texto con la línea
+`Foto: NO disponible (<motivo>)` y `motivo='sin_foto'` en el historial. La alerta **no** se pierde.
+
+### 17.7 Cooldown, topes y reintentos (todos configurables y persistentes)
+
+| Control | Variable | Default | Implementación |
+|---|---|---|---|
+| Cooldown por dispositivo | `AULASENSE_WA_COOLDOWN_S` | `300` | `SELECT MAX(enviado_ms) FROM alertas_whatsapp WHERE device_id=? AND estado='enviada'`; si `ahora - último < cooldown` → `estado='cooldown'` + motivo, se reintenta en la siguiente pasada |
+| Tope por hora | `AULASENSE_WA_MAX_HORA` | `6` | `COUNT(*) WHERE ts_ms >= ahora-3600000 AND estado='enviada'` |
+| Intentos por alerta | `AULASENSE_WA_MAX_INTENTOS` | `3` | `intentos` en la fila; al agotar → `estado='error'` + motivo, no se reintenta |
+| Espera entre reintentos | `AULASENSE_WA_REINTENTO_S` | `30` | backoff lineal×intentos dentro del worker |
+| Lookback | `AULASENSE_WA_LOOKBACK_MIN` | `60` | §17.2; **acota los reintentos** (limitación declarada: una alerta más vieja que el lookback no se reintenta) |
+| Parada | `AULASENSE_WA_STOP_FILE` | `.tmp/wa_stop.flag` | mismo idioma que clef (`clef.py:87`, `931-949`): fichero centinela + SIGINT/SIGTERM |
+
+### 17.8 Seguridad
+
+1. **Superficie:** el puente bindea `127.0.0.1` (el código rechaza hosts no-loopback) y **ningún túnel lo
+   publica**. El único camino al puente es el proxy del dashboard, que exige sesión + Origin guard.
+2. **Token compartido:** `AULASENSE_WA_TOKEN` (generado por código, `secrets.token_hex(16)`, escrito en el
+   `.env` de la distro **sin imprimirlo**) en cabecera Bearer, comparado con `timingSafeEqual`. Nunca en
+   argv, nunca en un log, nunca en un doc.
+3. **Sesión de Baileys = secreto:** `~/aulasense-datos/whatsapp-auth/` (dir 700, ficheros 600 por
+   `UMask=0077` + chmod), fuera del repo, gitignored por defensa en profundidad, nunca impresa ni servida, y
+   **borrada** al desvincular.
+4. **QR = credencial:** solo por el proxy autenticado, con re-auth de password, ventana de 120 s,
+   `no-store` y auditoría. **Un chequeo «cliente loopback» NO es un control válido** (el conector del túnel
+   corre dentro de la distro y el tráfico público llega como loopback). Vía endurecida alternativa
+   documentada: vincular por terminal dentro de WSL.
+5. **Excepción de privacidad (D-F28-10):** la foto de evidencia **sale** del perímetro local hacia
+   WhatsApp/Meta y el móvil del docente. Controles: opt-in (`AULASENSE_WA_ACTIVADO=n` por defecto), solo ante
+   `peligro >= umbral`, cooldown, tope/hora, apagable en caliente, sin caras-ML, sin datos personales
+   identificables en el mensaje. Queda escrito en `AGENTS.md` y aquí.
+6. **Sin escritura del dashboard en la BD canónica** (D-F28-6); el worker es el único writer de las dos
+   tablas nuevas y nunca toca `eventos`/`telemetria` ni columnas de `imagenes` distintas de la lectura.
+7. **Sin superficies nuevas en el firmware:** F28 no toca el ESP32 ni el contrato MQTT.
+
+### 17.9 Observabilidad: check `whatsapp` en `/api/salud`
+
+Nuevo check en `checks` (`app.py:1667-2038`, patrón `_check(id, etiqueta, estado, valor, detalle)`,
+`app.py:1328-1342`). **El endpoint sigue devolviendo 200 siempre** (comportamiento actual):
+
+| Estado | Cuándo |
+|---|---|
+| `info` | `AULASENSE_WA_ACTIVADO=n` (función apagada: es lo esperado) |
+| `sin-dato` | activado pero el puente no responde, o el esquema F28 no está aplicado |
+| `warn` | activado y el puente responde, pero `estado != "conectado"` (conectando / sin destino) |
+| `critico` | activado y `estado = "desvinculado"` (requiere re-vincular con QR) |
+| `verde` | activado, conectado y con destino |
+
+Se añade al cuerpo de `/api/salud` un bloque `whatsapp{activado, estado, destino_mask, alertas_enviadas_hora, cooldown_s, umbral}`.
+**Nunca** se expone el número completo ni el token por `/api/salud`.
+
+### 17.10 Despliegue en WSL (todo dentro de la distro; cero tooling en Windows)
+
+```bash
+# 1) Node 24 LTS por tarball, SIN sudo, SIN nvm, SIN git (verificado: no hay git en la distro)
+NODE_VER=v24.23.0
+cd /home/aulasense
+curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz"
+curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt"
+grep "node-${NODE_VER}-linux-x64.tar.xz" SHASUMS256.txt | sha256sum -c -    # VERIFICAR el hash
+mkdir -p /home/aulasense/node
+tar -xJf "node-${NODE_VER}-linux-x64.tar.xz" -C /home/aulasense/node --strip-components=1
+rm -f "node-${NODE_VER}-linux-x64.tar.xz" SHASUMS256.txt
+
+# 2) ASSERT OBLIGATORIO anti-trampa (R-F28-1: el `npm` de Windows es visible dentro de WSL)
+/home/aulasense/node/bin/node --version            # v24.23.0
+/home/aulasense/node/bin/node -p process.platform  # linux   ← si dice "win32", PARAR
+
+# 3) Directorio de sesión (700) y config (600), FUERA del repo
+install -d -m 700 /home/aulasense/aulasense-datos/whatsapp-auth
+
+# 4) Dependencias del puente (con el node de la distro, NUNCA con el npm de /mnt/c)
+cd /home/aulasense/aulasense/server/whatsapp
+export PATH=/home/aulasense/node/bin:$PATH
+command -v node npm            # DEBE imprimir /home/aulasense/node/bin/...
+npm install --omit=dev
+# el lock se copia de vuelta al repo de Windows (el git vive allí) para commitearlo:
+cp package-lock.json /mnt/c/Users/Gilman/Desktop/1-Universidad/itse/iot2/aulasense/server/whatsapp/
+
+# 5) Token del puente: GENERADO POR CÓDIGO, escrito en el .env de la distro, NUNCA impreso
+/home/aulasense/venvs/aulasense/bin/python - <<'PY'
+import secrets, pathlib, re
+p = pathlib.Path("/home/aulasense/aulasense/.env")
+t = p.read_text()
+t = re.sub(r"(?m)^AULASENSE_WA_TOKEN=.*$", "AULASENSE_WA_TOKEN=" + secrets.token_hex(16), t)
+p.write_text(t)
+print("AULASENSE_WA_TOKEN escrito en .env (valor NO impreso)")
+PY
+chmod 600 /home/aulasense/aulasense/.env
+
+# 6) Units (como root dentro de la distro)
+cp /home/aulasense/aulasense/server/deploy/aulasense-whatsapp.service /etc/systemd/system/
+cp /home/aulasense/aulasense/server/deploy/aulasense-alertas.service /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/aulasense-whatsapp.service /etc/systemd/system/aulasense-alertas.service
+systemctl enable --now aulasense-whatsapp.service
+systemctl enable --now aulasense-alertas.service
+systemctl is-active aulasense-whatsapp aulasense-alertas
+```
+
+`aulasense-whatsapp.service` (contrato que escribe F28-7): `Type=simple` · `User=aulasense` ·
+`WorkingDirectory=/home/aulasense/aulasense` · `EnvironmentFile=/home/aulasense/aulasense/.env` ·
+`ExecStart=/home/aulasense/node/bin/node server/whatsapp/puente.mjs` · **`Restart=always`** (orden del dueño)
+· **`RestartPreventExitStatus=78`** (sesión desvinculada: NO reintentar en bucle) · `RestartSec=15` ·
+`StartLimitIntervalSec=300` · `StartLimitBurst=3` · `UMask=0077` · hardening igual que las otras units
+(`NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full`, `ProtectKernelTunables/Modules/ControlGroups`,
+`RestrictSUIDSGID`, `RestrictRealtime`) · **sin `ProtectHome`** (el puente escribe en
+`/home/aulasense/aulasense-datos/whatsapp-auth`) · `MemoryMax=256M` · `CPUQuota=100%`.
+
+`aulasense-alertas.service`: `ExecStart=/home/aulasense/venvs/aulasense/bin/python tools/wa_alertas.py --loop --intervalo 30`
+· `Restart=on-failure` · `RestartSec=30` · `UMask=0077` · mismo hardening · `MemoryMax=256M`.
+
+**Sincronización del código (crítico, R-F28-8):** el rsync documentado (`README_wsl.md:67`) usa `--delete`;
+hay que añadirle `--exclude 'server/whatsapp/node_modules'` **antes** del primer `npm install` y verificar con
+`--dry-run` (además, `server/deploy/` tiene en la distro un fichero `distro-8100` que no está en el repo de
+Windows: el `--delete` lo borraría).
+
+### 17.11 Riesgos y limitaciones honestas (declaradas, no adornadas)
+
+1. **Protocolo no oficial:** Baileys automatiza WhatsApp Web, lo que **contraviene los ToS de WhatsApp**, y hay
+   baneos documentados (issue #2075). Mitigación: número dedicado, UN solo destino, cooldown 300 s, tope
+   6/hora, máx 3 intentos, sin bucles de reenvío, opt-in. **El riesgo de baneo del número del dueño existe y
+   no se puede eliminar.**
+2. **La foto sale del perímetro local** (D-F28-10): excepción explícita a «local-only», autorizada por el
+   dueño, con los controles de §17.8.5.
+3. **El QR es una credencial** y el dashboard es alcanzable por el túnel público: una sesión comprometida
+   **más** la password admin podría vincular un dispositivo ajeno. Mitigación: re-auth + ventana + `no-store`
+   + auditoría + vía endurecida por terminal.
+4. **`noul_peligro` es una probabilidad de un modelo**, no una detección verificada: puede haber falsos
+   positivos y falsos negativos. El mensaje dice «posible peligro».
+5. **El lookback acota los reintentos:** una alerta que no se pudo enviar y envejece más que
+   `AULASENSE_WA_LOOKBACK_MIN` no se reintenta (queda en el historial como `error`).
+6. **Dependencias no verificadas al 100 %** (`.tmp/research_baileys.md`, 10 puntos ⚠️): `useSqliteAuthState`,
+   `better-sqlite3` prebuilt, `mimetype`, miniatura sin `sharp`/`jimp`, reconexión sin socket duplicado,
+   permisos de los ficheros de auth, `badSession`, EOL de Node 20, regex E.164, ToS vigentes. **F28-1 los
+   resuelve empíricamente antes de fijar el diseño.**
+7. **WSL2:** hay caídas de WebSocket documentadas; se mitiga con `autoConnect` + `Restart=always` + check en
+   `/api/salud`, pero una caída larga puede retrasar una alerta.
+8. **Sin CI** (no hay repo remoto): la verificación es la receta local en ambos runtimes.
+
+### 17.12 Criterios de aceptación F28 (verificables por un tercero, todo dentro de WSL)
+
+1. **Node en la distro:** `/home/aulasense/node/bin/node -p process.platform` = `linux` y `--version` ≥ 22;
+   `npm install` ejecutado con ese node (ningún binario de `/mnt/c`).
+2. **Esquema:** `pytest server/tests/test_esquema_f28.py -q` verde; segunda pasada de migración sin cambios;
+   BD con filas previas migra; `PRAGMA user_version` sigue en 26.
+3. **Pregunta de peligro:** `test_shape_del_request` con 5 claves; `decision_peligro` escrito en BD;
+   `answers` sin la clave → `ok` intacto y `peligro=None`.
+4. **Worker:** tests puros verdes (umbral, fail-closed ×8, cooldown por dispositivo, suelo `activado_ts_ms`,
+   tope/hora, reintentos); `import` sin nada de Node; **ningún número de destino** en BD ni en logs.
+5. **Puente:** bind `127.0.0.1:8105`; `curl` sin token → 401; `GET /salud` → JSON; `GET /qr` → data-URL o 409;
+   `PUT /config` con E.164 inválido → 422; el log no contiene token ni número; `ss -ltn` no muestra el
+   puerto fuera de loopback.
+6. **Dashboard:** `/api/whatsapp/*` con 200-con-sesión y 401-sin; 422 en E.164 inválido; puente caído →
+   `sin-dato` (nunca 500); panel `data-tab="whatsapp"`; **cero `innerHTML`** en `app.js`; check `whatsapp` en
+   `/api/salud`; suite completa verde en WSL (obligatorio). El fallback Windows se comprueba **solo si ya se
+   ejecuta habitualmente** y NO bloquea F28: la orden del dueño prohíbe exigir tooling en Windows.
+7. **Units:** `systemd-analyze verify` limpio; `systemctl is-active aulasense-whatsapp aulasense-alertas` =
+   `active`; sesión en `~/aulasense-datos/whatsapp-auth/` con dir 700 y ficheros 600.
+8. **E2E con el dueño:** QR escaneado; alerta de prueba **recibida en el móvil**; 2 decisiones reales con
+   peligro → 1 `enviada` + 1 `cooldown`; historial visible en el panel; `journalctl` sin token ni número.
+9. **Honestidad:** docs con el riesgo de baneo, la excepción de privacidad y los límites del lookback; cero
+   afirmaciones de «peligro detectado» (siempre «posible peligro»).

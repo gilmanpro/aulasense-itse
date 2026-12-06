@@ -55,3 +55,13 @@ assets/video/
 Thumbs.db
 # Bloqueos/temorales de Office (lección limpieza: ~$PRESENTACION_VISUAL.pptx no debe trackearse)
 ~$*
+
+# F28: puente WhatsApp (Node/Baileys). El CODIGO se versiona (package.json + package-lock.json);
+# node_modules NO se versiona (se instala DENTRO de WSL con el node de la distro).
+node_modules/
+# La sesion de Baileys (credenciales del dispositivo vinculado) es un SECRETO de facto: vive FUERA
+# del repo (~/aulasense-datos/whatsapp-auth). Estas reglas son defensa en profundidad por si
+# alguien apunta la sesion dentro del repo: NUNCA debe commitearse.
+**/whatsapp-auth/
+server/whatsapp/auth/
+server/whatsapp/.baileys/
