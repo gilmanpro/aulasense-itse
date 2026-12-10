@@ -89,9 +89,12 @@ y material demostrativo de la entrega al profesor.
 
 Transparencia completa — esta capa es **opcional y desactivable**:
 
-- Un **worker de visión** puede enviar el contenido de la imagen al servicio de IA **QwenCloud**
-  para generar una **descripción textual de 1-2 frases en español** y etiquetas, y habilitar la
-  búsqueda por texto en la galería (`../SPEC.md` §7.3).
+- Un **worker de visión** puede enviar el contenido de la imagen al modelo **Gemma 4 de Google
+  vía OpenRouter** para generar una **descripción textual de 1-2 frases en español** y etiquetas,
+  y habilitar la búsqueda por texto en la galería (`../SPEC.md` §7.3). El procesamiento es
+  momentáneo y produce texto; según los términos del proveedor, el contenido no se usa para
+  entrenar sus modelos. Nota: corresponde al responsable verificar los términos vigentes del
+  proveedor antes de activar esta capa.
 - Una segunda etapa (**decisión de aula con Clef**, vía OpenRouter) clasifica la escena en una
   taxonomía de 6 categorías generales (`SIN_PERSONAS_VISIBLES`, `PERSONAS_SENTADAS`, `CIRCULACION`,
   `PRESENTACION_AL_FRENTE`, `AGLOMERACION_OTRA`, `IMAGEN_DEGRADADA`); solo reenvía la imagen si la
@@ -101,8 +104,8 @@ Transparencia completa — esta capa es **opcional y desactivable**:
   almacenamiento**: la única copia persistente de la imagen es la del servidor local del proyecto.
 - Las descripciones generadas **no incluyen nombres de personas** (prohibido por el prompt, §3
   arriba) y las decisiones de Clef son categorías de escena, no identidades.
-- **El sistema completo funciona sin esta capa**: con las claves de IA vacías (`DASHSCOPE_API_KEY`
-  vacío) no se envía imagen alguna a ningún proveedor externo y la galería sigue operando con las
+- **El sistema completo funciona sin esta capa**: con la clave de IA vacía (`OPENROUTER_API_KEY`
+  vacía) no se envía imagen alguna a ningún proveedor externo y la galería sigue operando con las
   fotos locales (`../AGENTS.md` regla 13). Si el aula prefiere cero envíos a servicios de IA, el
   responsable simplemente no ejecuta los workers `tools/vision_describe.py` ni `tools/clef_decide.py`.
 

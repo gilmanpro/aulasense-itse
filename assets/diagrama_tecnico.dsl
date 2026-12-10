@@ -19,7 +19,7 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
     profesor = person "Profesor / Operador" "Monitoriza en vivo desde la URL publica (login), marca verdad terreno, gestiona galeria y retencion, ejecuta pasadas de vision y Clef, y dispara actualizaciones OTA por MQTT (remoto) o el portal (in situ)."
 
     // ---------- Sistemas externos ----------
-    qwen = softwareSystem "Qwen Cloud (Token Plan)" "API de vision qwen3.8-flash (allowlist TP exact-string) con DASHSCOPE_API_KEY sk-sp. La key sk-sp es SOLO para modo B agente-mediado (ToS: prohibido daemon autonomo). Rate limits 120/dia + 20/h, dedupe, backoff, Paso 0 medido."
+    visionia = softwareSystem "Google (Gemma 4) via OpenRouter" "Modelo google/gemma-4-26b-a4b-it consumido via OpenRouter con la unica OPENROUTER_API_KEY (del .env unico, jamas impresa), compartida con Clef ante el proveedor. Rate limits 120/dia + 20/h, dedupe, backoff."
     openrouter = softwareSystem "OpenRouter Decisions API (Clef)" "POST a openrouter.ai/api/alpha/decisions con OPENROUTER_API_KEY (del .env unico, jamas impresa). Preguntas tipadas: choice de taxonomia (6 valores), noul_cubre, noul_calidad, score_actividad."
     openmeteo = softwareSystem "Open-Meteo API" "Meteorologia horaria gratuita, sin clave."
 
@@ -53,7 +53,7 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
       // ===== Zona: servidor WSL (TODO) =====
       group "WSL debian-aulasense - el servidor que gestiona TODO (NAT, systemd, venv py3.13, sin Docker)" {
         ingesta = container "Ingesta (aulasense-ingesta.service)" "venv ~/venvs/aulasense (Python 3.13). Suscribe +/motion, +/health, +/device, +/sensing, +/wifi, +/fault, +/aulasense_temp, +/aulasense_config, +/image + cachea los retians nuevos ota/imagen_estado/heap_interno (sufijos dados de alta en esquema.py F26). Callback paho, cola, y WRITER UNICO a SQLite WAL. Da alta los eventos F26 OTA_CHECK/OTA_INICIO/OTA_OK/OTA_ERROR/FIRMWARE/IMAGEN_INIT/CAMARA_ERROR/AP_ERROR/SISTEMA_* en config_eventos y las columnas decision_*/internal_* (migracion idempotente). Helper publicar_comando_ota(device_id, action): publica el topic aulasense_ota (command_id auditable). Heartbeat estado_sistema cada 30 s con is_connected(). Receptor HTTP :8001 ALTERNATIVO LAN-only (opt-in; MQTT es primario). Usuario de suscripcion srv-electiva." "Python 3.13 paho-mqtt"
-        vision = container "Worker vision IA (aulasense-vision.service)" "Modo B default. Describe imagenes con vision_estado pendiente: descripcion (1-2 frases en espanol) + etiquetas via qwen3.8-flash. RATE LIMITS obligatorios 120/dia + 20/h con contadores persistentes (tabla vision_uso), dedupe hash_sha256, backoff exponencial, interruptible (SIGTERM, --stop). UPDATE solo columnas vision_* con WAL busy_timeout 5000. Modo A daemon SOLO con key pay-as-you-go sk-*: el CLI rechaza sk-sp (ToS Token Plan). Key vacia es idle honesto." "Python 3.13 REST compatible-mode"
+        vision = container "Worker vision IA (aulasense-vision.service)" "Describe imagenes con vision_estado pendiente: descripcion (1-2 frases en espanol) + etiquetas via google/gemma-4-26b-a4b-it (OpenRouter, unica OPENROUTER_API_KEY compartida con Clef). RATE LIMITS obligatorios 120/dia + 20/h con contadores persistentes (tabla vision_uso), dedupe hash_sha256, backoff exponencial, interruptible (SIGTERM, --stop). UPDATE solo columnas vision_* con WAL busy_timeout 5000. Key vacia es idle honesto." "Python 3.13 OpenRouter REST"
         clef = container "Worker Clef (decision de aula, F26)" "server/vision/clef.py + tools/clef_decide.py (PASADA SEPARADA post-descripcion: cola vision_estado hecho y decision_estado pendiente, claim atomico propio, UNA pasada a la vez). Cascada: (1) cloudflare/clef-flash con state = JSON de texto (descripcion+etiquetas almacenadas, NO re-envia la imagen); (2) SOLO si confianza menor que 0.6, cloudflare/clef con la imagen QVGA inline. Taxonomia de 6 valores (SIN_PERSONAS_VISIBLES, PERSONAS_SENTADAS, CIRCULACION, PRESENTACION_AL_FRENTE, AGLOMERACION_OTRA, IMAGEN_DEGRADADA) + noul_cubre/noul_calidad/score_actividad. IMAGEN_DEGRADADA se marca LOCAL sin llamada para JPEG no decodificables. Limites 120/dia + 20/h (tabla clef_uso), Paso 0 con usage medido ANTES del lote; refusal fail-closed a revision humana. decision_cubre menor que 0.7 muestra badge REVISION_HUMANA." "Python 3.13 OpenRouter Decisions"
         dashboard = container "Dashboard (aulasense-dashboard.service)" "FastAPI + uvicorn con bind 0.0.0.0 DENTRO de la VM en :8100 (NAT: no alcanzable desde LAN sin portproxy); la publicacion EXTERNA es el tunel pub-aulasense-8100 a VPS :10062 (HTTP con login). Login admin + galeria de evidencia + busqueda por texto + panel /salud F26. UI de una pagina: Chart.js + Tailwind CDN." "Python 3.13 FastAPI" {
           auth = component "Auth (F25-e, D-F25-8)" "Admin unico; password generada por codigo (secrets.token_hex(16)) guardada en el .env unico (gitignored, NUNCA impresa); hash Argon2id con fallback scrypt autodescriptivo. Cookie HttpOnly + SameSite=Lax (en BD solo SHA-256 del token); expiracion absoluta 12 h + idle 2 h. Lockout por IP+usuario: 5/10/20 fallos dan 60 s / 15 min / 1 h (429 + Retry-After). Middleware exige sesion en TODAS las rutas salvo /login, /logout, estaticos y /internal/* (Origin guard). WS /ws valida cookie en el handshake." "Argon2id scrypt"
@@ -72,7 +72,7 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
       group "Windows 11 (host) - fallback + CLI wsl-port + tools" {
         navegador = container "Navegador (profesor)" "Abre la URL PUBLICA http://167.114.169.134:10062 (tunel SSH al dashboard WSL :8100, todo detras del login). Fallback LAN: portproxy 127.0.0.1:8000 o http://WSL_IP:8100 con AULASENSE_ORIGINS_EXTRA exacto." "Chrome o Edge"
         tools = container "Tools config/operacion" "gen_firmware_config.py (WiFi + pass AP + OTA_MANIFEST_URL al sdkconfig.defaults local gitignored, valores del .env unico; nunca imprime), config_mqtt.py (LAN-only), wsl_aulasense.ps1 (start/stop/status/salud: escribe datos/tuneles_estado.json con SOLO state/remote; jamas serializa el objeto completo), reset_admin.py, purga_imagenes.py, lee_serial.py (consola USB-Serial-JTAG COM6, solo lectura), ota_cmd.py (dispara check/apply por MQTT). Python 3.15 (C:/Python315)." "PowerShell Python 3.15"
-        clivision = container "CLI vision+Clef (modo B agente-mediado)" "tools/vision_describe.py --once --limit N y tools/clef_decide.py --once (o --paso0 para medir usage real ANTES del lote), lanzados por un agente en sesion interactiva y ESPERADOS dentro del turno: unica forma legal de usar la key TP sk-sp. UNA pasada a la vez por BD (prohibido solapar). El orquestador agenda las pasadas." "Python"
+        clivision = container "CLI vision+Clef (modo B agente-mediado)" "tools/vision_describe.py --once --limit N y tools/clef_decide.py --once (o --paso0 para medir usage real ANTES del lote), lanzados por un agente en sesion interactiva y ESPERADOS dentro del turno (una pasada a la vez por BD, prohibido solapar; el orquestador agenda las pasadas)." "Python"
       }
 
       // ---------- Flujos de datos etiquetados (etiquetas CORTAS: el detalle vive en las descripciones) ----------
@@ -99,9 +99,9 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
       datos -> dashboard "lecturas SQL + polling 400 ms + datos del /salud"
       navegador -> dashboard "FALLBACK LAN: portproxy 127.0.0.1:8000 u 8100 (operacion local)"
 
-      // Vision: CLI agente-mediado, worker, Qwen y BD
+      // Vision: CLI agente-mediado, worker, Gemma 4 (OpenRouter) y BD
       clivision -> vision "lanza pasadas --once de vision y clef (agente mediado, UNA a la vez)"
-      vision -> qwen "POST chat/completions qwen3.8-flash (rate 120/dia + 20/h)"
+      vision -> visionia "POST chat/completions gemma-4-26b-a4b-it (rate 120/dia + 20/h)"
       vision -> datos "UPDATE descripcion/etiquetas/vision_estado"
 
       // Clef: pasada separada post-descripcion
@@ -155,7 +155,7 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
         background #4f46e5
         color #ffffff
       }
-      element "name:Qwen Cloud (Token Plan)" {
+      element "name:Google (Gemma 4) via OpenRouter" {
         background #6b7280
         color #ffffff
       }
@@ -206,3 +206,7 @@ workspace "AulaSense" "Arquitectura tecnica REAL F26 - deteccion de movimiento p
     }
   }
 }
+
+// NOTA (F5, 2026-12-10): los PNG/SVG exportados (diagrama_tecnico*.png/svg) quedan DESACTUALIZADOS
+// tras el cambio de proveedor de vision (F5). Regenerar
+// con structurizr-cli (NO instalado en este equipo); no editar los PNG/SVG a mano.

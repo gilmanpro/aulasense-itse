@@ -451,7 +451,7 @@ def test_consumo_vision_warn_por_80(salud, monkeypatch):
     for i in range(8):
         _ejecutar(
             "INSERT INTO vision_uso (ts_ms, imagen_id, modelo, tokens_in, tokens_out, "
-            "modo, resultado) VALUES (?, NULL, 'qwen3.8-flash', 10, 1, 'B', 'hecho')",
+            "modo, resultado) VALUES (?, NULL, 'google/gemma-4-26b-a4b-it', 10, 1, 'B', 'hecho')",
             (ahora - i,),
         )
     assert _check(_get(cliente), "consumo_vision")["estado"] == "warn"

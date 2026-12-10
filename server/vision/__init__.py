@@ -8,8 +8,7 @@ persistentes (``vision_uso``), dedupe por hash, backoff y modos A/B.
 from __future__ import annotations
 
 from .cliente import (  # noqa: F401  (API publica del worker)
-    BASE_PAYG,
-    BASE_TOKEN_PLAN,
+    BASE_OPENROUTER,
     MAX_DIA_DEFECTO,
     MAX_HORA_DEFECTO,
     MENSAJE_SIN_MIGRAR,
@@ -20,7 +19,6 @@ from .cliente import (  # noqa: F401  (API publica del worker)
     ConfigVision,
     ErrorConfiguracion,
     ErrorEsquema,
-    ErrorToS,
     ErrorVision,
     RespuestaVision,
     ResumenAplicacion,
@@ -40,13 +38,11 @@ from .cliente import (  # noqa: F401  (API publica del worker)
     resolver_clave,
     separar_respuesta,
     tope_actual,
-    validar_clave_para_modo,
     verificar_esquema,
 )
 
 __all__ = [
-    "BASE_PAYG",
-    "BASE_TOKEN_PLAN",
+    "BASE_OPENROUTER",
     "MAX_DIA_DEFECTO",
     "MAX_HORA_DEFECTO",
     "MENSAJE_SIN_MIGRAR",
@@ -57,7 +53,6 @@ __all__ = [
     "ConfigVision",
     "ErrorConfiguracion",
     "ErrorEsquema",
-    "ErrorToS",
     "ErrorVision",
     "RespuestaVision",
     "ResumenAplicacion",
@@ -77,6 +72,5 @@ __all__ = [
     "resolver_clave",
     "separar_respuesta",
     "tope_actual",
-    "validar_clave_para_modo",
     "verificar_esquema",
 ]

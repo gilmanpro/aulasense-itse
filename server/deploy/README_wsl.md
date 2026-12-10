@@ -108,8 +108,8 @@ systemctl daemon-reload
 systemctl enable --now aulasense-ingesta.service
 systemctl enable --now aulasense-dashboard.service
 
-# Vision: INSTALADA pero DISABLED — modo A daemon exige key sk-* (ToS); con sk-sp- (default)
-# la guarda la rechaza y se usa modo B agente-mediado: tools/vision_describe.py --once.
+# Vision: INSTALADA pero DISABLED — el bucle autonomo (--loop) es opcional y se decide
+# aparte; el camino normal es la pasada mediada: tools/vision_describe.py --once.
 systemctl disable aulasense-vision.service
 
 systemctl is-active aulasense-ingesta.service aulasense-dashboard.service
@@ -186,8 +186,7 @@ receptor HTTP importaba una segunda copia del módulo y todo upload moraba ('wri
 2. Migrar/copiar `server/datos/aulasense.db` (y `imagenes/`) a `/home/aulasense/aulasense-datos/`
    si hace falta conservar histórico; si no, la ingesta WSL crea la DB vacía.
 3. `powershell tools\wsl_aulasense.ps1 start` y verificar `is-active` (ingesta+dashboard; vision
-   sigue disabled: el daemon modo A exige key pay-as-you-go `sk-*` — con `sk-sp-` la guarda ToS la
-   rechaza y se usa modo B `tools/vision_describe.py --once`).
+   sigue disabled: el camino normal es la pasada mediada `tools/vision_describe.py --once`).
 4. Portproxy como admin (vía A) → `http://127.0.0.1:8000` vuelve a funcionar desde el navegador.
 5. Quitar el `AULASENSE_ORIGINS_EXTRA` si ya no se usa el fallback (opcional; no abre nada nuevo).
 
@@ -211,8 +210,8 @@ WSL parada**.
 - Código y datos en ext4 (`/home/aulasense/...`), no en `/mnt/c`: el orquestador priorizó el
   rendimiento de pytest/WAL frente a D-F25-2.
 - `AULASENSE_HOST=0.0.0.0` es VM-local (SPEC §15.1); en Windows el default `127.0.0.1` no cambia.
-- `aulasense-vision.service` instalada y **disabled**: el entrypoint existe (b99e185) pero el daemon
-  modo A exige key `sk-*` (ToS Token Plan); con `sk-sp-` default la guarda la rechaza. El checklist
+- `aulasense-vision.service` instalada y **disabled**: el entrypoint existe (b99e185) pero el bucle
+  autonomo es opcional; la descripción corre en pasada mediada (`--once`). El checklist
   pide `is-active` ×3 recién en b2.
 - `AULASENSE_UPLOAD_HOST=` vacío en la copia `.env` del **Debian original** (receptor :8001 fuera de
   servicio ahí; ver sección de red). En `debian-aulasense` está **re-habilitado** desde 2026-11-15
@@ -246,7 +245,7 @@ las distros no existe el CLI `sqlite3`).
 > usuario `aulasense` de esta distro nueva (claves `WSL_NEW_USER`/`WSL_NEW_PASS`), **generada por
 > código** (`secrets.token_hex(16)`) el 2026-11-15 para el `wsl --import`; gitignored vía `claves/*`
 > (regla 15) y el valor nunca se imprime. **No es un duplicado**: `claves/.env` solo lleva
-> `AULASENSE_ADMIN_USER`/`AULASENSE_ADMIN_PASSWORD`/`DASHSCOPE_API_KEY` (credenciales distintas).
+> `AULASENSE_ADMIN_USER`/`AULASENSE_ADMIN_PASSWORD`/`OPENROUTER_API_KEY` (credenciales distintas).
 
 ## OTA: servidor estático :8101 + segundo túnel (F26-b, SPEC §16.9 / D-F26-9)
 

@@ -15,9 +15,9 @@ donde la suite base medía con márgenes amplios o no medía:
     PARSE-CONSUMIDORA de su contrato en el dashboard).
 (e) ``consolidar_env --unificar`` con .env destino preexistente que ya trae claves
     DUPLICADAS en el mismo archivo (dry y real).
-(f) Cascada Clef: refusal de flash + escalado que FALLA (API error) — y baja
-    confianza + escalado refusal (la auditoría conserva la causa diferenciada
-    'escalado_fallo' / 'escalado_refusal'; GATE-F26-M1 corregido).
+(f) Decisión DIRECTA Clef (F27-c, una sola llamada con imagen): refusal →
+    'error' fail-closed con detalle 'refusal'; confianza baja → la decisión
+    única se guarda sin segunda llamada (badge de revisión derivado de cubre).
 (g) ``publicar_comando_ota`` con device_id sintácticamente válido pero INEXISTENTE
     (contrato fire-and-forget D-F26-2: no hay BD en la firma).
 
@@ -241,7 +241,7 @@ def test_clef_refusal_directo_falla_honesto(tmp_path, monkeypatch):
     post = FakePost(FakeResp(200, respuestas_clef(refusal=True)))
     monkeypatch.setattr(clef.requests, "post", post)
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
-    assert len(post.llamadas) == 1 and resumen.escaladas == 0
+    assert len(post.llamadas) == 1 and resumen.llamadas == 1  # UNA sola llamada
     assert resumen.errores == 1 and resumen.hechas == 0
     assert _fila(db, imagen)["decision_estado"] == "error"
     con = sqlite3.connect(db)
@@ -263,7 +263,7 @@ def test_clef_baja_confianza_directa_sin_segunda_llamada(tmp_path, monkeypatch):
     monkeypatch.setattr(clef.requests, "post", post)
     resumen = clef.ejecutar_pasada(cfg, CLAVE_PRUEBA)
     fila = _fila(db, imagen)
-    assert resumen.escaladas == 0 and resumen.hechas == 1
+    assert resumen.llamadas == 1 and resumen.hechas == 1  # UNA sola llamada
     assert len(post.llamadas) == 1  # SIN segunda llamada: sin cascada
     assert fila["decision_estado"] == "hecho"
     assert fila["decision_etiqueta"] == "PERSONAS_SENTADAS"

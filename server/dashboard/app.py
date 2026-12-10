@@ -1638,7 +1638,7 @@ def _lectura_disco() -> dict[str, Any]:
 
 
 def _uso_ventana(con: sqlite3.Connection, ahora: int) -> dict[str, int] | None:
-    """(dia, hora) de llamadas que pudieron consumir Credits en ``vision_uso``.
+    """(dia, hora) de llamadas que pudieron generar consumo en ``vision_uso``.
 
     Mismo criterio conservador que el worker de visión (contar_uso): filas
     ``hecho``/``error`` cuentan; ``tope`` no (no hubo llamada).

@@ -498,7 +498,7 @@ por orden explicita del dueño, que esta en la §4):
 | Pass admin dashboard | `.env` raiz (`AULASENSE_ADMIN_PASSWORD`), unica raiz (D-F26-6) | Solo por codigo (`tools/reset_admin.py`) |
 | `MQTT_PASS` / `MQTT_INGESTA_USER` | `.env` raiz | Dueño/proveedor del broker |
 | Pass SSH del VPS | **App local `wsl-port`** — NO va al `.env` | Fuera del proyecto; rotacion pendiente (§7.3) |
-| `DASHSCOPE_API_KEY` / `OPENROUTER_API_KEY` | `.env` raiz (pegadas por el dueño, canal local) | Proveedor |
+| `OPENROUTER_API_KEY` (única: visión Gemma 4 + decisión clef-flash) | `.env` raiz (pegada por el dueño, canal local) | Proveedor |
 | `AULASENSE_UPLOAD_TOKEN` (receptor LAN) | `.env` raiz | Solo por codigo (`gen_firmware_config.py`) |
 | `AULASENSE_WA_TOKEN` (token dashboard<->puente, F28) | `.env` raiz de la DISTRO (seccion WHATSAPP) | Solo por codigo (`secrets.token_hex(16)`, snippet de `server/deploy/README_wsl.md` seccion F28) |
 | Sesion de Baileys (credenciales del movil vinculado, F28) | `/home/aulasense/aulasense-datos/whatsapp-auth/` — FUERA del repo, dir 700 / ficheros 600 | El propio puente al vincular (QR escaneado por el dueño); se BORRA al desvincular |
@@ -506,3 +506,11 @@ por orden explicita del dueño, que esta en la §4):
 
 El `.env` paso a ser **UNICO en la raiz**: `claves/` quedo archivado como `*.bak-f26`
 (`tools/consolidar_env.py --unificar`). El loader lee siempre el de raiz.
+
+**Nota de modelos IA (enmienda 2026-12-10):** la descripcion de imagenes usa
+`google/gemma-4-26b-a4b-it` y la decision de aula `cloudflare/clef-flash`, ambos via OpenRouter con
+la UNICA `OPENROUTER_API_KEY` del `.env` raiz. Los topes de 120/dia y 20/h son la **cuota
+compartida** de vision+Clef ante el proveedor (los contadores de BD son independientes: si la suma
+se acerca al tope real, revisar `/api/salud`). Si la clave falta o esta vacia, el worker queda en
+**idle honesto**: 0 llamadas, sin errores, y el sistema completo sigue funcionando sin descripciones
+ni decisiones de aula.

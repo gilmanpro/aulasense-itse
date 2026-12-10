@@ -399,21 +399,19 @@ powershell analysis\run_analisis.ps1     # SIN flags --origen/--validacion (no e
   con `vision_estado='pendiente'` (y `imagen_purgada=0`), llama al modelo de visión y guarda
   `descripcion` (1–2 frases en español) + `etiquetas` (coma-separadas) + `vision_estado='hecho'` +
   `vision_modelo`/`vision_ts_ms`/`vision_tokens`.
-- **Modelo (allowlist TP exact-string, docs.qwencloud.com 2026-11-14):** default **`qwen3.8-flash`**
-  (visual understanding, tier barato; descuento nocturno TP 22:00–08:00 UTC+8); fallback
-  `qwen3.6-flash` → `auto`. Con key pay-as-you-go `sk-*`: `qwen3-vl-flash`/`qwen-vl-max` disponibles
-  (alternativa documentada). API: chat/completions compatible-mode con `image_url` data-URI
-  (`data:image/jpeg;base64,...`); base TP `https://token-plan.maas.qwencloudapi.com/compatible-mode/v1`
-  (verificada 200 el 2026-11-09, skill qwen-web-search); base pay-as-you-go
-  `https://maas.qwencloudapi.com/compatible-mode/v1`.
-- **Resolución de key POR CÓDIGO (nunca escrita/impresa por el modelo):** env `DASHSCOPE_API_KEY` →
-  `.env` raíz único (F26 §16.8; antes `claves/.env` en F25) → `auth.json` (providers alibaba-token-plan/-cn, key `sk-sp-*`; patrón skills qwen-*).
+- **Modelo (enmienda 2026-12-10, orden del dueño):** default **`google/gemma-4-26b-a4b-it`** vía
+  OpenRouter (acepta imagen; sustituye al modelo anterior, F25/F27). SIN cadena de fallbacks: una
+  sola llamada; un error del modelo deja la foto en `vision_estado='error'` (reintetable). API:
+  chat/completions de OpenRouter con `image_url` data-URI (`data:image/jpeg;base64,...`);
+  base `https://openrouter.ai/api/v1`.
+- **Resolución de key POR CÓDIGO (nunca escrita/impresa por el modelo):** env `OPENROUTER_API_KEY` →
+  `.env` raíz único (F26 §16.8). Clave ÚNICA para visión y decisión Clef (§16.6).
   Key vacía → worker **idle honesto** (regla 13: el sistema funciona sin IA).
-- **ToS Token Plan (D-F25-5, OBLIGATORIO):** la key `sk-sp-` es SOLO para uso interactivo en
-  herramientas de agente ("must not be used for automation scripts, custom application backends…").
-  - **Modo A (daemon `--loop`, systemd `aulasense-vision.service`):** el CLI/unit **RECHAZA keys
-    `sk-sp-`** con log honesto (guarda testeable); solo arranca con `sk-*` pay-as-you-go.
-  - **Modo B (agente-mediado, default con TP):** un agente en sesión interactiva lanza
+- **Sin guarda de ToS:** el modelo/clave actuales son pay-as-you-go de OpenRouter; los modos A
+  (daemon `--loop`, systemd `aulasense-vision.service`) y B (agente-mediado, `--once --limit N`,
+  pasada lanzada y esperada dentro del turno) se conservan como etiquetas operativas; la cola
+  persiste en BD y ningún modo pierde imágenes.
+  - **Modo B (agente-mediado):** un agente en sesión interactiva lanza
     `--once --limit N` (patrón sancionado Skill/Agent). El orquestador agenda pasadas tras F4 y
     antes de F6a. La cola persiste en BD; ningún modo pierde imágenes.
 - **RATE LIMITS (obligatorios, D-F25-6):** `AULASENSE_VISION_MAX_DIA` (default **120**),
@@ -446,7 +444,7 @@ powershell analysis\run_analisis.ps1     # SIN flags --origen/--validacion (no e
   tokens); Paso 0 (F25-a) mide `usage` real de 1 llamada y lo registra; cada pasada registra
   tokens/modelo/imagen en `vision_uso` → auditable por el gate. CERO promesas de coste sin medir.
 - **Tests (F25-d2, ≥10):** dedupe hash; tope día/hora con contador persistente; backoff 429;
-  SIGTERM limpio; guarda sk-sp- en modo daemon; key vacía→idle; UPDATE solo columnas vision;
+  SIGTERM limpio; key vacía→idle honesto; UPDATE solo columnas vision;
   error→estado 'error' reintetable; prompt acotado (salida ≤200 tokens); modo B --once respeta límites.
 
 ## 8. Esquema SQLite (server/datos/aulasense.db, WAL)
@@ -550,7 +548,7 @@ ALTER TABLE imagenes ADD COLUMN descripcion TEXT;        -- F25: descripción IA
 ALTER TABLE imagenes ADD COLUMN etiquetas TEXT;          -- F25: etiquetas coma-separadas
 ALTER TABLE imagenes ADD COLUMN vision_estado TEXT NOT NULL DEFAULT 'pendiente'
   CHECK(vision_estado IN ('pendiente','procesando','hecho','error','omitido'));
-ALTER TABLE imagenes ADD COLUMN vision_modelo TEXT;      -- p.ej. qwen3.8-flash
+ALTER TABLE imagenes ADD COLUMN vision_modelo TEXT;      -- p.ej. google/gemma-4-26b-a4b-it (filas nuevas)
 ALTER TABLE imagenes ADD COLUMN vision_ts_ms INTEGER;    -- época de la descripción
 ALTER TABLE imagenes ADD COLUMN vision_tokens INTEGER;   -- tokens totales (usage real)
 -- Dedupe por contenido (una foto = una fila, venga por HTTP o MQTT):
@@ -717,7 +715,7 @@ loopback y el Origin guard NO cambian (exposición Windows: D-F25-3/§15).**
 - **Sin humanos frágiles:** estímulo trivial (caminar/mover objeto). **Honesto:** `idle` ≠ sala vacía (S10). **F24: consentimiento de aula documentado (las imágenes son evidencia local, no vigilancia).**
 
 ## 12. WiFi y secretos (E6/D10) + variables F24
-- `.env` (copiado de `.env.example`, GITIGNORED): `MQTT_HOST`, `MQTT_PORT`, `MQTT_SCHEME`, `MQTT_USER` (electiva, nodo), **`MQTT_INGESTA_USER` (srv-electiva, F24)**, `MQTT_PASS` (vacío en example), `MQTT_TOPIC_PREFIX`, `WIFI_SSID`, `WIFI_PASS`, `ESPECTRE_WIFI_PASSWORD`, `DEVICE_LABEL`, `OPENMETEO_LAT/LON`, `AULASENSE_ORIGINS_EXTRA`, `DASHSCOPE_API_KEY` (opcional).
+- `.env` (copiado de `.env.example`, GITIGNORED): `MQTT_HOST`, `MQTT_PORT`, `MQTT_SCHEME`, `MQTT_USER` (electiva, nodo), **`MQTT_INGESTA_USER` (srv-electiva, F24)**, `MQTT_PASS` (vacío en example), `MQTT_TOPIC_PREFIX`, `WIFI_SSID`, `WIFI_PASS`, `ESPECTRE_WIFI_PASSWORD`, `DEVICE_LABEL`, `OPENMETEO_LAT/LON`, `AULASENSE_ORIGINS_EXTRA`, `OPENROUTER_API_KEY` (única para visión y Clef).
 - **Variables F24 (nombres en .env.example, valores vacíos/placeholder; NUNCA claves reales):**
   - `AULASENSE_UPLOAD_HOST` (IP LAN del PC para el receptor :8001; **vacío = desactivado**; nunca 0.0.0.0 default).
   - `AULASENSE_UPLOAD_PORT` (default 8001).
@@ -738,12 +736,12 @@ loopback y el Origin guard NO cambian (exposición Windows: D-F25-3/§15).**
 - **`claves/.env` (carpeta NUEVA `aulasense/claves/`, gitignored `claves/*` + `!claves/.env.example`;
   D-F25-9):** `AULASENSE_ADMIN_USER=admin`, `AULASENSE_ADMIN_PASSWORD=` (GENERADA por código
   `secrets.token_hex(16)` en F25-e; entrega al dueño por canal local = el archivo en disco; NUNCA
-  impresa/commiteada), `DASHSCOPE_API_KEY=` (opcional pay-as-you-go; si vacío, el worker resuelve la
-  TP desde auth.json SOLO para modo B agente-mediado, §7.3). El loader lee `.env` raíz + `claves/.env`
+  impresa/commiteada), `OPENROUTER_API_KEY=` (única para visión y Clef; si vacía, el worker queda
+  idle honesto, §7.3). El loader lee `.env` raíz + `claves/.env`
   (claves tiene prioridad para auth/IA).
 - **Visión (§7.3):** `AULASENSE_VISION_MAX_DIA=120`, `AULASENSE_VISION_MAX_HORA=20`,
-  `AULASENSE_VISION_MODELO=qwen3.8-flash` (cadena de fallback en código), `AULASENSE_VISION_MODO=A|B`
-  (B default con TP; el daemon rechaza sk-sp- en cualquier caso), `AULASENSE_VISION_ORDEN=asc|desc`
+  `AULASENSE_VISION_MODELO=google/gemma-4-26b-a4b-it` (sin cadena de fallback), `AULASENSE_VISION_MODO=A|B`
+  (etiqueta operativa: A=bucle/daemon, B=pasada mediada), `AULASENSE_VISION_ORDEN=asc|desc`
   (F25-d2 pasada 2: orden de la cola; `asc` default FIFO, `desc` prioriza ids nuevas; inválido → WARN + asc;
   también flag `--orden` del CLI).
 - **WSL (§15):** `AULASENSE_DB` (ruta canónica tras cutover: `~/aulasense-datos/aulasense.db` en WSL;
@@ -777,7 +775,7 @@ loopback y el Origin guard NO cambian (exposición Windows: D-F25-3/§15).**
 - **F24 — AP de provisioning abierto por default:** el AP fallback es abierto CON aviso (patrón DriveGuard); la ruta privada token es el control de acceso. Riesgo: sniffing del POST en AP abierto → mitigado por token de ruta + Origin guard + cooldown + WPA2 opcional. Configurar en lugar privado.
 - **F24 — big data académica, no masiva:** pipeline real con datos propios (~14.4k evaluaciones + cientos de imágenes), no petabytes (§10, D-F24-7).
 - **F25 — imágenes transitan el broker compartido (D-F25-1):** mitigado con auth+prefijo+retain=false+QoS 0+galería loopback con login+retención purgable+consentimiento actualizado; C9 sigue cumple-parcial. QoS 0 implica pérdida posible de fotos (el evento CSI nunca se pierde por ello).
-- **F25 — visión IA sujeta a ToS del Token Plan (D-F25-5):** la key `sk-sp-` NO puede usarse en un daemon autónomo (backend de aplicación prohibido por el proveedor) → modo B agente-mediado interactivo; el modo A autónomo requiere key pay-as-you-go. Sin key, el sistema funciona completo sin descripciones (regla 13). El modelo TP con visión es qwen3.8-flash (qwen*-vl NO está en la allowlist).
+- **F25 — visión IA sujeta a la restricción de uso del proveedor de F25 (D-F25-5, histórico; la enmienda 2026-12-10 la retira):** la restricción de daemon aplicaba solo a la clave de plan del proveedor de F25; con la clave pay-as-you-go de OpenRouter ya no aplica. Sin key, el sistema funciona completo sin descripciones (regla 13). El modelo vigente es Gemma 4 vía OpenRouter (§7.3).
 - **F25 — presupuesto de Credits finito:** rate limits 120/día+20/h, dedupe, backoff; el coste real se mide en Paso 0 y se registra por llamada (vision_uso); video ≤8 clips 480P con clip de prueba medido antes del lote. No se promete coste sin medir.
 - **F25 — WSL depende de la VM compartida:** NAT intacto, portproxy loopback en Windows (requiere admin una vez; fallback WSL_IP sin admin); la WSL_IP cambia tras reboot (script refresh); NO se toca .wslconfig global (8 distros del usuario comparten VM; mirrored per-distro imposible, WSL#13706).
 - **F25 — un solo runtime activo:** tras el cutover, la DB canónica vive en ext4 WSL; el stack Windows es fallback de emergencia y NUNCA debe correr a la vez (split-brain, R-F25-6).
@@ -796,15 +794,15 @@ loopback y el Origin guard NO cambian (exposición Windows: D-F25-3/§15).**
 - **D-F25-1 — Imágenes por MQTT (revoca D-F24-1/6 por orden del dueño 2026-11-14).** Topic `image` JSON+b64 (§6.2), QoS 0, retain=false, NO-reemplazable; HTTP :8001 alternativo (canal en BD). Viabilidad: Mosquitto message_size_limit default 0 / max_packet_size 2 MB (man oficial 2026-11-14) + probe F25-a; cuello real = outbox vendor 8192 B (mqtt_transport_esp_idf.h:90) → parche documentado a 32768. Tope b64 16 KB con fallback/descarte.
 - **D-F25-2 — WSL: Debian 13 existente (systemd ON), venv linux py3.13, sin Docker.** Código desde /mnt/c (repo git en Windows), datos en ext4 ~/aulasense-datos (WAL sobre 9P no fiable). SQLite SÍ, MariaDB NO (esquema+90 tests existentes). Migración por copia con cutover; Windows queda fallback.
 - **D-F25-3 — Red WSL: NAT intacto, .wslconfig global NO se toca (8 distros; mirrored per-distro imposible, WSL#13706 mantenedor 2025-11-12).** Portproxy Windows listenaddress=127.0.0.1:8000→WSL_IP (admin una vez + refresh script); fallback sin admin: http://<WSL_IP>:8000 + ORIGINS_EXTRA exacto. Exposición Windows sigue loopback; Origin guard+login intactos.
-- **D-F25-4 — Visión: qwen3.8-flash (allowlist TP exact-string con visual understanding; qwen*-vl NO existe en TP).** Fallback qwen3.6-flash→auto; pay-as-you-go sk-* habilita qwen3-vl-flash/qwen-vl-max (alternativa). Base TP compatible-mode verificada. Key resuelta por código (env→claves/.env→auth.json), nunca escrita por el modelo.
-- **D-F25-5 — ToS TP: daemon autónomo con sk-sp- PROHIBIDO (backend de aplicación).** Modo A daemon solo con sk-*; modo B agente-mediado interactivo (default TP, patrón sancionado Skill/Agent). Guarda testeable en CLI/unit.
+- **D-F25-4 — Visión: modelo de visión del proveedor de F25 (registro histórico; enmienda 2026-12-10: sustituido por Gemma 4 vía OpenRouter, ver §7.3).** Key resuelta por código, nunca escrita por el modelo.
+- **D-F25-5 — Restricción de uso del proveedor de F25 (histórico; enmienda 2026-12-10: sin efecto con la clave pay-as-you-go de OpenRouter).** Los modos A (daemon) y B (agente-mediado) se conservan como etiquetas operativas.
 - **D-F25-6 — Rate limits visión obligatorios:** 120/día + 20/h configurables, contadores persistentes (vision_uso), dedupe hash_sha256, backoff exponencial máx 2, interruptible SIGTERM/--stop, presupuesto medido en Paso 0 (~1k tokens/imagen estimado, usage real registrado).
 - **D-F25-7 — Búsqueda galería: LIKE parametrizado (descripcion/etiquetas) + filtros canal/estado.** FTS5 solo si >5k imágenes o >100 ms (criterio de escalado documentado).
 - **D-F25-8 — Login: admin único, Argon2id (fallback scrypt stdlib), cookie HttpOnly+SameSite=Lax, sesión 12 h absoluta + 2 h idle, lockout progresivo 5/10/20 fallos→60 s/15 min/1 h con 429+Retry-After, logout, reset_admin.py local.** Password generada por código→claves/.env *(F26: → `.env` raíz único, §16.8)*. Origin guard intacto y extendido a /login. Dashboard = loopback+auth *(F26: + exposición pública por túnel :10062 tras login, §16.10)*.
 - **D-F25-9 — claves/.env en aulasense/claves/ (gitignored).** Entrega al dueño por canal local (archivo en disco); nunca impresa/commiteada; .env raíz sigue para WiFi/MQTT. **← SUPERADA por D-F26-6 (§16.8): `.env` ÚNICO raíz; `claves/` archivado `*.bak-f26`; loaders sin prioridad claves/.**
 - **D-F25-10 — Diagrama técnico graphic-arq-software:** C4 contenedores+flujo ESP32→broker→WSL→dashboard; assets/diagrama_tecnico.dsl/.svg/.png.
-- **D-F25-11 — Póster qwen-imagen (@6-medios):** auto-selección modelo barato, Paso 0, coste ~$0,03–0,075/imagen; assets/poster_funcionamiento.png.
-- **D-F25-12 — Video: guion (4-documentos) → escenas HappyHorse t2v 480P 5 s ≤8 clips (6-medios, Paso 0 por skill, clip de prueba medido antes del lote, ~$0,07/s) → TTS opcional qwen-audio español → ensamblaje FFmpeg por 5-dev (graphic-video fuera del roster de 6-medios).** Entregable docs/video_aulasense.mp4 + SRT.
+- **D-F25-11 — Póster con el servicio de imagen IA de F25 (@6-medios):** auto-selección modelo barato, Paso 0, coste ~$0,03–0,075/imagen; assets/poster_funcionamiento.png. *(Registro histórico F25, no es configuración viva.)*
+- **D-F25-12 — Video: guion (4-documentos) → escenas HappyHorse t2v 480P 5 s ≤8 clips (6-medios, Paso 0 por skill, clip de prueba medido antes del lote, ~$0,07/s) → TTS opcional en español → ensamblaje FFmpeg por 5-dev.** Entregable docs/video_aulasense.mp4 + SRT. *(Registro histórico F25, no es configuración viva.)*
 - **D-F25-13 — Cierre total integrado:** F24 restante (cadena placa serial), F4 hoy+mañana, F5/F6 actualizados con TODO, GATE ×7 + auditor-externo opcional, F7 commit+REPORTE DE TODO. devops omitido (sin Docker/CI; hardening WSL en seguridad+arquitectura).
 
 ## 15. Despliegue en WSL (D-F25-2/3 — fases F25-b1/b2)
@@ -820,7 +818,7 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
 │ fallback: http://WSL_IP:8000│           │ systemd: aulasense-ingesta.service          │
 │ tools/wsl_aulasense.ps1    │            │          aulasense-dashboard.service        │
 │  (start/stop/status/refresh)│           │          aulasense-vision.service (modo A   │
-│                            │            │           SOLO sk-*; rechaza sk-sp-)        │
+│                            │            │           bucle/una pasada)          │
 │ ESP32 nodo ──MQTT──▶ broker.gilman.pro:14769 ◀──paho (outbound NAT)── ingesta WSL     │
 │  (image b64 + motion)      │            │ dashboard bind 0.0.0.0 VM-local (NAT: sin   │
 │ HTTP :8001 alternativo     │            │  inbound LAN; exposición Windows=loopback)  │
@@ -1141,7 +1139,7 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   #               AULASENSE_PROVISION_AP_PASS=   (canónica fijada por el dueño; ≥8; solo aquí+NVS/local)
   # UPLOAD_HTTP   AULASENSE_UPLOAD_HOST/PORT/TOKEN, AULASENSE_IMG_RETENCION_DIAS
   # ADMIN         AULASENSE_ADMIN_USER/AULASENSE_ADMIN_PASSWORD (genera SOLO código: reset_admin.py)
-  # IA            DASHSCOPE_API_KEY (sk-sp TP, modo B), OPENROUTER_API_KEY (sk-or del dueño, YA existe,
+  # IA            OPENROUTER_API_KEY (única para visión Gemma 4 y decisión clef-flash; del dueño,
   #               NO regenerar; se escribe SOLO aquí, jamás impresa)
   # VISION        AULASENSE_VISION_MAX_DIA/MAX_HORA/MODELO/MODO/ORDEN/STALE_MIN
   # CLEF          AULASENSE_CLEF_MAX_DIA=120/MAX_HORA=20/MODELO_FLASH=cloudflare/clef-flash/
@@ -1170,7 +1168,7 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   (se elimina el workaround sed de README_wsl.md:74-79). `.env.example` regenerado con este layout y
   placeholders VACÍOS. `claves/.env.example` queda como referencia histórica (anotado).
 - **Política de generación intacta (regla 15):** admin/upload/WSL pass se generan SOLO por código
-  (`secrets.token_hex(16)`); DASHSCOPE/OPENROUTER son del dueño/proveedor → se referencian, NO se
+  (`secrets.token_hex(16)`); OPENROUTER es del dueño/proveedor → se referencia, NO se
   regeneran; la pass del VPS NO entra (wsl-port). El modelo NUNCA asigna contraseñas.
 
 ### 16.9 Infraestructura OTA en WSL + túnel (D-F26-9 — fase F26-b)
@@ -1212,7 +1210,7 @@ WSL debian-aulasense = servidor que gestiona TODO (NAT, systemd, venv linux, sin
   ├─ dashboard :8100 ──túnel pub-aulasense-8100──► VPS :10062 (público, login)
   ├─ estático OTA :8101 ──túnel pub-aulasense-ota──► VPS :10064 (público, solo bins+manifiesto; puerto asignado y verificado — §16.9)
   ├─ receptor HTTP :8001 (ALTERNATIVO LAN-only, Bearer; MQTT es primario)
-  ├─ worker visión → DASHSCOPE (TP allowlist, modo B agente-mediado, rate limits)
+  ├─ worker visión → OpenRouter (Gemma 4; rate limits COMPARTIDOS con Clef)
   └─ worker Clef → OpenRouter Decisions API (1 llamada clef-flash CON imagen, F27-k3)
 Windows host = fallback (py3.15) + CLI wsl-port + tools (gen_config, lee_serial, wsl_aulasense salud)
 ```
@@ -1641,3 +1639,20 @@ Windows: el `--delete` lo borraría).
    peligro → 1 `enviada` + 1 `cooldown`; historial visible en el panel; `journalctl` sin token ni número.
 9. **Honestidad:** docs con el riesgo de baneo, la excepción de privacidad y los límites del lookback; cero
    afirmaciones de «peligro detectado» (siempre «posible peligro»).
+
+---
+
+## 18. Enmienda 2026-12-10 — par de modelos vigente (orden del dueño)
+
+> Esta enmienda NO reescribe las secciones históricas; las deroga donde corresponda y el detalle
+> vigente vive en §7.3 y §16.6.
+
+- **Derogado en §7.3:** el modelo y la cadena de fallbacks de F25, las bases compat-mode del
+  proveedor de F25 y la resolución de key vía auth.json. Vigente: `google/gemma-4-26b-a4b-it`
+  vía OpenRouter, SIN fallbacks, una sola llamada por imagen, base `https://openrouter.ai/api/v1`.
+- **Derogado en §16.6:** la cascada de decisión (ya eliminada en F27-k3); queda la llamada ÚNICA a
+  `cloudflare/clef-flash` con la imagen QVGA inline.
+- **Derogado en §16.8:** la clave del proveedor de IA anterior en el `.env`. Vigente: **`OPENROUTER_API_KEY` única**
+  para visión y decisión; los topes `AULASENSE_VISION_MAX_DIA=120` / `AULASENSE_VISION_MAX_HORA=20`
+  (y los gemelos `AULASENSE_CLEF_*`) son la **cuota compartida** de visión+Clef ante OpenRouter.
+  Sin clave, el worker queda en idle honesto (0 llamadas) y el sistema funciona sin IA.

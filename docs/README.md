@@ -158,3 +158,9 @@ sensing por Wi-Fi CSI con IA en-chip (el detector no necesita cámara), evidenci
 (F24: destino solo el servidor local, consentimiento + retención purgable; F25: transporte primario
 MQTT autenticado retain=false, HTTP N2 alternativo) y prueba de vida temprana
 (gate F1c).
+
+## Nota de trazabilidad
+
+Las menciones a herramientas `qwen-*` en esta documentacion (busqueda, imagenes, video, voz)
+se refieren a las herramientas usadas para PRODUCIR material auxiliar, no al modelo del producto
+(la vision del producto es Gemma 4 via OpenRouter y la decision usa clef-flash).

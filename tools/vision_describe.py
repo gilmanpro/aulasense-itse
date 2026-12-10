@@ -261,9 +261,6 @@ def main(argv: list[str] | None = None) -> int:
             return cliente.ejecutar_bucle(cfg, clave, intervalo_s=intervalo)
         cliente.ejecutar_pasada(cfg, clave)
         return EXIT_OK
-    except cliente.ErrorToS as exc:
-        cliente.log("ERROR", str(exc))
-        return EXIT_CONFIG
     except cliente.ErrorEsquema as exc:
         cliente.log("ERROR", str(exc))
         return EXIT_ESQUEMA

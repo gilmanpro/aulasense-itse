@@ -71,9 +71,9 @@ def test_doble_pasada_concurrente_quema_doble_llamada_sin_claim(tmp_path, monkey
         _imagen(db, hash_sha256=f"hash-{i}", ruta=f"imagenes/a/{i}.jpg")
         for i in range(1, total_filas + 1)
     ]
-    monkeypatch.setenv("DASHSCOPE_API_KEY", CLAVE_PRUEBA)
+    monkeypatch.setenv("OPENROUTER_API_KEY", CLAVE_PRUEBA)
     cfg = _config(db, limite=total_filas)
-    clave = cliente.Clave(CLAVE_PRUEBA, "pay_as_you_go", "test")
+    clave = cliente.Clave(CLAVE_PRUEBA, "openrouter", "test")
 
     en_vuelo_a = threading.Event()
     soltar_a = threading.Event()

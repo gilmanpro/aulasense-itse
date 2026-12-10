@@ -1,7 +1,7 @@
 """CLI del worker de decision de aula Clef (SPEC §16.6, D-F26-7 — fase F26-a2).
 
-Wrapper fino de ``server/vision/clef.py``. Todas las reglas (cascada
-flash->clef, taxonomia, IMAGEN_DEGRADADA local, claim atomico propio, rate
+Wrapper fino de ``server/vision/clef.py``. Todas las reglas (decision unica
+con imagen, taxonomia, IMAGEN_DEGRADADA local, claim atomico propio, rate
 limits persistentes, dedupe por hash, backoff, parada) viven en la libreria.
 
 Uso
@@ -109,16 +109,10 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--datos", default=None, help="directorio base de imagenes (AULASENSE_DATOS_DIR)")
     ap.add_argument("--env", default=None, help="ruta del .env de la raiz")
     ap.add_argument("--claves-env", default=None, help="ruta de claves/.env")
-    ap.add_argument("--modelo-flash", default=None, help="modelo del Paso 0 textual (default cloudflare/clef-flash)")
-    ap.add_argument("--modelo", default=None, help="modelo de la decision con imagen (default cloudflare/clef-flash)")
+    ap.add_argument("--modelo-flash", default=None, help="modelo de decision y Paso 0 (default cloudflare/clef-flash)")
+    ap.add_argument("--modelo", default=None, help="alias de --modelo-flash (modelo unico de decision desde F27-k3)")
     ap.add_argument("--max-dia", type=int, default=None, help="tope diario (AULASENSE_CLEF_MAX_DIA=120)")
     ap.add_argument("--max-hora", type=int, default=None, help="tope horario (AULASENSE_CLEF_MAX_HORA=20)")
-    ap.add_argument(
-        "--umbral",
-        type=float,
-        default=None,
-        help="legado: umbral de escalado (AULASENSE_CLEF_UMBRAL_ESCALADO=0.6; ya no escala)",
-    )
     ap.add_argument(
         "--orden",
         choices=("asc", "desc"),
@@ -151,12 +145,10 @@ def _config(args: argparse.Namespace) -> clef.ConfigClef:
         datos=args.datos,
         env=args.env,
         claves=args.claves_env,
-        modelo_flash=args.modelo_flash,
-        modelo_clef=args.modelo,
+        modelo_flash=args.modelo_flash or args.modelo,
         max_dia=args.max_dia,
         max_hora=args.max_hora,
         limite=args.limit,
-        umbral=args.umbral,
     )
 
 

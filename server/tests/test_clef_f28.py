@@ -87,9 +87,7 @@ def _cfg(tmp_path: Path, db: Path, **overrides) -> clef.ConfigClef:
         datos_dir=tmp_path,
         env_path=tmp_path / "env_inexistente",
         claves_path=tmp_path / "claves_inexistente",
-        modelo_flash=clef.MODELO_FLASH_DEFECTO,
-        modelo_clef=clef.MODELO_CLEF_DEFECTO,
-        umbral_escaldado=0.6,
+        modelo_flash=clef.MODELO_DEFECTO,
         max_dia=120,
         max_hora=20,
         limite=10,
@@ -209,8 +207,6 @@ def entorno_clef_aislado(tmp_path, monkeypatch):
         "AULASENSE_CLEF_MAX_DIA",
         "AULASENSE_CLEF_MAX_HORA",
         "AULASENSE_CLEF_MODELO_FLASH",
-        "AULASENSE_CLEF_MODELO",
-        "AULASENSE_CLEF_UMBRAL_ESCALADO",
         "AULASENSE_CLEF_STALE_MIN",
     ):
         monkeypatch.delenv(nombre, raising=False)

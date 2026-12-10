@@ -15,44 +15,36 @@ Alcance (fase F25-d2)
   misma imagen (regla 16: cero Credits duplicados). El instante del claim se
   sella en ``vision_ts_ms`` (columna F25 existente: NO se anaden columnas) y es
   el heartbeat que usa ``liberar_procesando`` para liberar solo claims STALE.
-* Modelo: cadena con fallback. Default ``qwen3.8-flash`` (allowlist exact-string
-  del Token Plan, visual understanding) -> ``qwen3.6-flash`` -> ``auto``.
-  Con key pay-as-you-go ``sk-*`` existe ademas ``qwen3-vl-flash``/``qwen-vl-max``
-  (alternativa documentada: se pasa con ``--modelo``).
-* API: chat/completions *compatible-mode* con ``image_url`` data-URI
-  (``data:image/jpeg;base64,...``), ``max_tokens=200`` (salida acotada).
-  Base por tipo de key: Token Plan (``sk-sp-``) ->
-  ``https://token-plan.maas.qwencloudapi.com/compatible-mode/v1``;
-  pay-as-you-go (``sk-*``) -> ``https://maas.qwencloudapi.com/compatible-mode/v1``.
+* Modelo UNICO: ``google/gemma-4-26b-a4b-it`` via OpenRouter (enmienda Gemma 4,
+  2026-12-10). Override con la variable de entorno ``AULASENSE_VISION_MODELO``
+  (una sola variable). SIN cadena de fallbacks: un fallo de la API deja la fila
+  en ``error`` (reintetable en otra pasada).
+* API: chat/completions de OpenRouter (``https://openrouter.ai/api/v1``) con
+  ``image_url`` data-URI (``data:image/jpeg;base64,...``) y
+  ``max_tokens=512`` (salida acotada). El payload de imagen es el estandar del
+  proveedor y lo construye ``construir_payload``.
 
 Resolucion de la key (SIEMPRE por codigo; NUNCA se imprime)
 -----------------------------------------------------------
-1) variable de entorno ``DASHSCOPE_API_KEY`` del proceso;
+1) variable de entorno ``OPENROUTER_API_KEY`` del proceso;
 2) ``.env`` UNICO de la raiz (F26, SPEC 16.8; ``AULASENSE_ENV_RAIZ`` la
    sobreescribe: tests) — fuente canonica;
 3) ``claves/.env`` (``AULASENSE_CLAVES_ENV`` la sobreescribe: tests) — SOLO
    lectura retrocompatible en ultimo lugar (las fuentes quedaron archivadas
-   en ``claves/*.bak-f26``; ya no hay preferencia sobre la raiz);
-4) ``auth.json`` de OpenCode (providers ``alibaba-token-plan`` /
-   ``alibaba-token-plan-cn``; en esta maquina se verifico en
-   ``%USERPROFILE%\\.local\\share\\opencode\\auth.json``; tambien se prueba
-   ``%USERPROFILE%\\.config\\opencode\\auth.json``). ``AULASENSE_VISION_AUTH_JSON``
-   fuerza una ruta (tests).
+   en ``claves/*.bak-f26``; ya no hay preferencia sobre la raiz).
 Sin key -> worker **idle honesto** (regla 13: el sistema funciona sin IA).
 Los logs solo publican tipo/origen/longitud de la key, nunca su valor.
 
-Modos (D-F25-5, cumplimiento ToS del Token Plan)
-------------------------------------------------
+Modos (etiquetas operativas; la columna ``vision_uso.modo`` es contrato de BD)
+--------------------------------------------------------------------------------
 * **Modo B (default, agente-mediado):** un agente interactivo lanza
-  ``tools/vision_describe.py --once --limit N``. Con key ``sk-sp-`` es el unico
-  modo permitido; tambien expone ``vision_pending`` (JSON con la cola para que
-  el agente describa con su propia skill) y ``vision_apply`` (escribe los
-  resultados que devolvio el agente).
-* **Modo A (daemon ``--loop``):** SOLO con key pay-as-you-go ``sk-*``. Si la key
-  resuelta empieza por ``sk-sp-`` se RECHAZA con ``ErrorToS`` (el CLI sale con
-  codigo != 0): los ToS del Token Plan prohiben backends/daemons autonomos con
-  esa key ("must not be used for automation scripts, custom application
-  backends, or any non-interactive batch call scenarios").
+  ``tools/vision_describe.py --once --limit N``; tambien expone
+  ``vision_pending`` (JSON con la cola para que el agente describa con su
+  propia skill) y ``vision_apply`` (escribe los resultados que devolvio el
+  agente).
+* **Modo A (daemon ``--loop``):** pasadas periodicas hasta parada. Sin guardas
+  especiales: con una key ``sk-or-`` de OpenRouter el daemon es un uso legal
+  del proveedor.
 
 Rate limits y presupuesto (D-F25-6)
 -----------------------------------
@@ -68,10 +60,10 @@ Rate limits y presupuesto (D-F25-6)
   del ESP32-S3 (el modelo responde ``HTTP 400 'image format is illegal'``) se
   detecta ANTES de la llamada; la fila queda ``error`` con **0 Credits** y no
   consume cupo de los topes.
-* Reintentos: backoff exponencial maximo 2 (10 s / 30 s) POR MODELO; HTTP 429
-  respeta ``Retry-After`` (acotado a 120 s). HTTP 5xx/red -> siguiente modelo de
-  la cadena; 4xx no recuperable -> siguiente modelo. Si la cadena entera falla,
-  la fila queda ``vision_estado='error'`` (reintetable en otra pasada, sin bucle).
+* Reintentos: backoff exponencial maximo 2 (10 s / 30 s); HTTP 429
+  respeta ``Retry-After`` (acotado a 120 s). HTTP 5xx/red -> backoff y
+  reintento. Agotados los intentos (o ante 4xx no recuperable) la fila queda
+  ``vision_estado='error'`` (reintetable en otra pasada, sin bucle).
 * Presupuesto: se registran los ``usage`` REALES de la respuesta
   (``tokens_in``/``tokens_out``) por imagen en ``vision_uso`` -> auditable.
 * Orden de la cola: ``AULASENSE_VISION_ORDEN`` (o ``--orden``) = ``asc`` (FIFO,
@@ -101,14 +93,12 @@ con el ``ts`` del resultado al guardar ``hecho``/``error``.
 
 Codigos de salida del CLI (``tools/vision_describe.py``)
 --------------------------------------------------------
-0 OK / idle / tope (parada honesta) | 2 uso/config, incluido el rechazo ToS |
-3 DB inexistente o sin migrar.
+0 OK / idle / tope (parada honesta) | 2 uso/config | 3 DB inexistente o sin migrar.
 """
 
 from __future__ import annotations
 
 import base64
-import json
 import os
 import re
 import signal
@@ -131,8 +121,7 @@ CLAVES_ENV_DEFECTO = ROOT / "claves" / ".env"
 BANDERA_STOP_DEFECTO = ROOT / ".tmp" / "vision_stop.flag"
 
 # --- Contrato SPEC §7.3 -------------------------------------------------------
-MODELO_DEFECTO = "qwen3.8-flash"  # allowlist exact-string TP (visual understanding)
-FALLBACKS_DEFECTO: tuple[str, ...] = ("qwen3.6-flash", "auto")
+MODELO_DEFECTO = "google/gemma-4-26b-a4b-it"  # UNICO modelo de vision (enmienda Gemma 4)
 MAX_DIA_DEFECTO = 120
 MAX_HORA_DEFECTO = 20
 LIMITE_DEFECTO = 10
@@ -157,7 +146,7 @@ FPM_DEFECTO = 2.0
 # minutos. El claim sella ``vision_ts_ms`` con el instante del reclamo (columna
 # F25 EXISTENTE; NO se anaden columnas) hasta que la pasada lo sobreescribe con
 # el ts del resultado. 30 min cubre con holgura el peor caso de UNA llamada
-# (3 modelos x 3 intentos con backoff 10/30 s + timeout 60 s ~ 11 min).
+# (3 intentos con backoff 10/30 s + timeout 60 s ~ 3 min).
 PROCESANDO_STALE_MIN_DEFECTO = 30
 MS_POR_MINUTO = 60_000
 
@@ -170,15 +159,9 @@ VENTANA_HORA_MS = 60 * 60 * 1000
 MAX_DESC_CHARS = 600  # descripcion 1-2 frases; recorte defensivo
 MAX_ETIQUETAS_CHARS = 300
 
-BASE_TOKEN_PLAN = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
-BASE_PAYG = "https://maas.qwencloudapi.com/compatible-mode/v1"
-# F27 (pedido del dueño 2026-11-30): la vision puede correr sobre OpenRouter con
-# VL baratos (google/gemma-3-4b-it) cuando DASHSCOPE_API_KEY esta vacia.
+# Enmienda Gemma 4 (2026-12-10): OpenRouter es el UNICO proveedor de vision.
 BASE_OPENROUTER = "https://openrouter.ai/api/v1"
 ENDPOINT_CHAT = "/chat/completions"
-
-# Proveedores de OpenCode que hospedan la key del Token Plan (patron skills qwen-*).
-PROVEEDORES_TP: tuple[str, ...] = ("alibaba-token-plan", "alibaba-token-plan-cn")
 
 # Prompt acotado (español, 1-2 frases + etiquetas coma-separadas).
 PROMPT_VISION = (
@@ -222,10 +205,6 @@ class ErrorConfiguracion(ErrorVision):
     """Uso/configuracion invalida (flag, JSON de apply, etc.)."""
 
 
-class ErrorToS(ErrorVision):
-    """Uso de una key ``sk-sp-`` en modo A (prohibido por los ToS del Token Plan)."""
-
-
 class ErrorEsquema(ErrorVision):
     """La DB no existe o no tiene el esquema F25 (exit code 3)."""
 
@@ -238,17 +217,13 @@ class Clave:
     """Key resuelta. ``valor`` NUNCA se imprime ni se serializa."""
 
     valor: str = ""
-    tipo: str = "vacia"  # "token_plan" | "pay_as_you_go" | "openrouter" | "vacia"
+    tipo: str = "vacia"  # "openrouter" | "vacia"
     origen: str = "ausente"
 
     @property
     def base_url(self) -> str:
-        """Base compatible-mode segun el tipo de key (SPEC D-F25-4, F27 OpenRouter)."""
-        if self.tipo == "token_plan":
-            return BASE_TOKEN_PLAN
-        if self.tipo == "openrouter":
-            return BASE_OPENROUTER
-        return BASE_PAYG
+        """Base de OpenRouter (unico proveedor de vision, enmienda Gemma 4)."""
+        return BASE_OPENROUTER
 
     @property
     def descripcion_segura(self) -> str:
@@ -265,7 +240,6 @@ class ConfigVision:
     env_path: Path = ENV_DEFECTO
     claves_path: Path = CLAVES_ENV_DEFECTO
     modelo: str = MODELO_DEFECTO
-    fallbacks: tuple[str, ...] = FALLBACKS_DEFECTO
     max_dia: int = MAX_DIA_DEFECTO
     max_hora: int = MAX_HORA_DEFECTO
     modo: str = "B"
@@ -281,13 +255,13 @@ class ConfigVision:
 
     @property
     def cadena(self) -> tuple[str, ...]:
-        """Cadena de modelos sin duplicados: default -> fallbacks."""
-        vistos: list[str] = []
-        for modelo in (self.modelo, *self.fallbacks):
-            limpio = str(modelo or "").strip()
-            if limpio and limpio not in vistos:
-                vistos.append(limpio)
-        return tuple(vistos)
+        """Lista de UN elemento: el modelo configurado (sin fallbacks, D-A).
+
+        La clave ``cadena`` se conserva en el JSON de ``vision_pending`` por
+        contrato con el modo B agente-mediado (solo cambia su contenido).
+        """
+        limpio = str(self.modelo or "").strip()
+        return (limpio,) if limpio else ()
 
 
 @dataclass
@@ -400,80 +374,41 @@ def _entero_env(nombre: str, defecto: int, minimo: int = 0) -> int:
         return defecto
 
 
-def candidatos_auth_json() -> list[Path]:
-    """Rutas candidatas del ``auth.json`` de OpenCode (verificadas en disco)."""
-    crudo = os.environ.get("AULASENSE_VISION_AUTH_JSON", "").strip()
-    if crudo:
-        return [Path(crudo).expanduser()]
-    casa = Path.home()
-    return [
-        casa / ".local" / "share" / "opencode" / "auth.json",
-        casa / ".config" / "opencode" / "auth.json",
-    ]
-
-
 def clasificar_clave(valor: str) -> str:
-    """``token_plan`` (sk-sp-) | ``openrouter`` (sk-or-) | ``pay_as_you_go`` (sk-*) | ``vacia``."""
+    """``openrouter`` (key no vacia) | ``vacia``.
+
+    Enmienda Gemma 4 (2026-12-10): solo existe OpenRouter; cualquier key no
+    vacia se trata como ``openrouter`` (el proveedor responde 401 honesto si no
+    vale). El tipo se conserva en ``Clave.tipo`` por contrato de logs/BD.
+    """
     limpio = (valor or "").strip()
-    if not limpio:
-        return "vacia"
-    if limpio.startswith("sk-sp-"):
-        return "token_plan"
-    if limpio.startswith("sk-or-"):
-        return "openrouter"
-    # Cualquier otra key no vacia se trata como pay-as-you-go (401 honesto si no
-    # vale para esa base); solo sk-sp- tiene contrato ToS restringido.
-    return "pay_as_you_go"
+    return "openrouter" if limpio else "vacia"
 
 
 def resolver_clave(
     *, env_path: Path | None = None, claves_path: Path | None = None
 ) -> Clave:
-    """Resuelve la key SIN imprimirla: env -> .env raiz (canonico) -> claves/.env (retro) -> auth.json."""
+    """Resuelve la key SIN imprimirla: env -> .env raiz (canonico) -> claves/.env (retro).
+
+    Enmienda Gemma 4 (2026-12-10): OpenRouter-only — ``OPENROUTER_API_KEY`` es la
+    unica fuente (la resolucion ``auth.json`` del plan anterior se elimino).
+    """
     rutas_env = (
         Path(env_path) if env_path else ruta_env_raiz(),
         Path(claves_path) if claves_path else ruta_claves_env(),
     )
 
-    del_proceso = (os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+    del_proceso = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
     if del_proceso:
-        return Clave(del_proceso, clasificar_clave(del_proceso), "env")
+        return Clave(del_proceso, clasificar_clave(del_proceso), "env:openrouter")
 
-    for ruta, etiqueta in ((rutas_env[0], ".env"), (rutas_env[1], "claves/.env")):
-        valor = str(_leer_archivo(ruta).get("DASHSCOPE_API_KEY") or "").strip()
-        if valor:
-            return Clave(valor, clasificar_clave(valor), etiqueta)
-
-    # F27: fallback OpenRouter (sk-or-) — misma cadena env -> .env -> claves/.
-    # DashScope sigue primero: si ambos existen, gana el canonico (regla 13).
-    del_openrouter = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
-    if del_openrouter:
-        return Clave(del_openrouter, clasificar_clave(del_openrouter), "env:openrouter")
-
-    for ruta, etiqueta in ((rutas_env[0], ".env:openrouter"), (rutas_env[1], "claves/.env:openrouter")):
+    for ruta, etiqueta in (
+        (rutas_env[0], ".env:openrouter"),
+        (rutas_env[1], "claves/.env:openrouter"),
+    ):
         valor = str(_leer_archivo(ruta).get("OPENROUTER_API_KEY") or "").strip()
         if valor:
             return Clave(valor, clasificar_clave(valor), etiqueta)
-
-    for ruta in candidatos_auth_json():
-        try:
-            if not ruta.is_file():
-                continue
-            datos = json.loads(ruta.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            log("WARN", f"auth.json ilegible en {ruta} (se ignora)")
-            continue
-        if not isinstance(datos, dict):
-            continue
-        for proveedor in PROVEEDORES_TP:
-            entrada = datos.get(proveedor)
-            if not isinstance(entrada, dict):
-                continue
-            valor = str(entrada.get("key") or "").strip()
-            if valor:
-                return Clave(
-                    valor, clasificar_clave(valor), f"auth.json:{proveedor}"
-                )
 
     return Clave("", "vacia", "ausente")
 
@@ -563,20 +498,6 @@ def construir_config(
         fpm=max(0.0, float(fpm_final)),
         bandera_stop=bandera,
     )
-
-
-def validar_clave_para_modo(cfg: ConfigVision, clave: Clave) -> None:
-    """Guarda ToS (D-F25-5): ``sk-sp-`` jamas en modo A (daemon/autonomo)."""
-    if clave.tipo == "token_plan" and cfg.modo == "A":
-        raise ErrorToS(
-            "RECHAZADO por ToS del Token Plan: una key sk-sp- SOLO vale para uso "
-            "interactivo en herramientas de agente (modo B agente-mediado). "
-            "Los ToS prohiben 'automation scripts, custom application backends, or "
-            "any non-interactive batch call scenarios' -> un daemon/backoff "
-            "autonomo con sk-sp- arriesga la suspension de la key. Usa el modo B "
-            "(--once/vision_pending/vision_apply lanzado por un agente) o una key "
-            "pay-as-you-go sk-* para el modo A."
-        )
 
 
 # ------------------------------------------------------------------------------
@@ -1047,12 +968,16 @@ def llamar_vision(
     *,
     dormir: Callable[[float], None] | None = None,
 ) -> RespuestaVision:
-    """Llama a la cadena de modelos con backoff (max 2) y fallback.
+    """Llama al modelo configurado con backoff (max 2 reintentos).
 
     * 200 -> parsea descripcion/etiquetas + usage real.
     * 429 -> espera ``Retry-After`` (o el backoff 10/30 s) y reintenta.
-    * 5xx / error de red -> backoff y reintento; agotados -> SIGUIENTE modelo.
-    * 4xx no recuperable -> sin reintento, SIGUIENTE modelo.
+    * 5xx / error de red -> backoff y reintento.
+    * 4xx no recuperable -> sin reintento.
+
+    Enmienda Gemma 4 (2026-12-10): UN solo modelo (``cfg.modelo``), SIN cadena de
+    fallbacks — agotados los intentos la fila queda ``error`` (reintetable en
+    otra pasada, sin bucle).
     """
     esperar = dormir or _dormir
     url = clave.base_url.rstrip("/") + ENDPOINT_CHAT
@@ -1062,88 +987,80 @@ def llamar_vision(
     }
     ultimo_error = "sin intentos"
 
-    # F27: los fallbacks por defecto (qwen3.6-flash) son nombres de DashScope y
-    # NO existen en OpenRouter — con key OpenRouter se conserva el modelo
-    # configurado y 'auto' (router propio de OpenRouter), descartando los qwen*.
-    cadena_modelos = cfg.cadena
-    if clave.tipo == "openrouter":
-        propios = tuple(m for m in cfg.cadena if not m.startswith("qwen"))
-        cadena_modelos = propios if "auto" in propios else propios + ("auto",)
-
-    for modelo in cadena_modelos:
-        payload = construir_payload(modelo, data_uri, cfg.prompt)
-        for intento in range(len(ESPERAS_BACKOFF_S) + 1):
-            espera_fija = ESPERAS_BACKOFF_S[min(intento, len(ESPERAS_BACKOFF_S) - 1)]
-            try:
-                respuesta = requests.post(
-                    url, headers=cabeceras, json=payload, timeout=cfg.timeout
+    # Enmienda Gemma 4 (2026-12-10): UN solo modelo, sin cadena de fallbacks.
+    modelo = cfg.modelo
+    payload = construir_payload(modelo, data_uri, cfg.prompt)
+    for intento in range(len(ESPERAS_BACKOFF_S) + 1):
+        espera_fija = ESPERAS_BACKOFF_S[min(intento, len(ESPERAS_BACKOFF_S) - 1)]
+        try:
+            respuesta = requests.post(
+                url, headers=cabeceras, json=payload, timeout=cfg.timeout
+            )
+        except requests.RequestException as exc:
+            ultimo_error = f"red ({exc.__class__.__name__})"
+            if intento < len(ESPERAS_BACKOFF_S):
+                log(
+                    "WARN",
+                    f"{modelo}: {ultimo_error}; reintento {intento + 1}/"
+                    f"{len(ESPERAS_BACKOFF_S)} en {espera_fija:.0f}s",
                 )
-            except requests.RequestException as exc:
-                ultimo_error = f"red ({exc.__class__.__name__})"
-                if intento < len(ESPERAS_BACKOFF_S):
-                    log(
-                        "WARN",
-                        f"{modelo}: {ultimo_error}; reintento {intento + 1}/"
-                        f"{len(ESPERAS_BACKOFF_S)} en {espera_fija:.0f}s",
-                    )
-                    esperar(espera_fija)
-                    continue
-                break
-
-            estado = int(getattr(respuesta, "status_code", 0) or 0)
-            if estado == 200:
-                try:
-                    cuerpo = respuesta.json()
-                except ValueError:
-                    ultimo_error = "JSON invalido"
-                    break
-                texto = _texto_respuesta(cuerpo if isinstance(cuerpo, dict) else {})
-                if not texto:
-                    ultimo_error = "respuesta sin contenido" + _hint_contenido(
-                        cuerpo if isinstance(cuerpo, dict) else {}
-                    )
-                    break
-                descripcion, etiquetas = separar_respuesta(texto)
-                tokens_in, tokens_out = _usage(cuerpo if isinstance(cuerpo, dict) else {})
-                return RespuestaVision(
-                    ok=True,
-                    modelo=modelo,
-                    descripcion=descripcion,
-                    etiquetas=etiquetas,
-                    tokens_in=tokens_in,
-                    tokens_out=tokens_out,
-                )
-
-            if estado == 429:
-                ultimo_error = "HTTP 429 (rate limit)"
-                if intento < len(ESPERAS_BACKOFF_S):
-                    espera = _espera_retry_after(respuesta, espera_fija)
-                    log(
-                        "WARN",
-                        f"{modelo}: 429; reintento {intento + 1}/"
-                        f"{len(ESPERAS_BACKOFF_S)} en {espera:.0f}s (Retry-After)",
-                    )
-                    esperar(espera)
-                    continue
-                break
-
-            if 500 <= estado < 600:
-                ultimo_error = f"HTTP {estado}"
-                if intento < len(ESPERAS_BACKOFF_S):
-                    log(
-                        "WARN",
-                        f"{modelo}: {ultimo_error}; reintento {intento + 1}/"
-                        f"{len(ESPERAS_BACKOFF_S)} en {espera_fija:.0f}s",
-                    )
-                    esperar(espera_fija)
-                    continue
-                break
-
-            ultimo_error = f"HTTP {estado}"
+                esperar(espera_fija)
+                continue
             break
 
-        log("WARN", f"modelo {modelo} agotado ({ultimo_error})")
+        estado = int(getattr(respuesta, "status_code", 0) or 0)
+        if estado == 200:
+            try:
+                cuerpo = respuesta.json()
+            except ValueError:
+                ultimo_error = "JSON invalido"
+                break
+            texto = _texto_respuesta(cuerpo if isinstance(cuerpo, dict) else {})
+            if not texto:
+                ultimo_error = "respuesta sin contenido" + _hint_contenido(
+                    cuerpo if isinstance(cuerpo, dict) else {}
+                )
+                break
+            descripcion, etiquetas = separar_respuesta(texto)
+            tokens_in, tokens_out = _usage(cuerpo if isinstance(cuerpo, dict) else {})
+            return RespuestaVision(
+                ok=True,
+                modelo=modelo,
+                descripcion=descripcion,
+                etiquetas=etiquetas,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+            )
 
+        if estado == 429:
+            ultimo_error = "HTTP 429 (rate limit)"
+            if intento < len(ESPERAS_BACKOFF_S):
+                espera = _espera_retry_after(respuesta, espera_fija)
+                log(
+                    "WARN",
+                    f"{modelo}: 429; reintento {intento + 1}/"
+                    f"{len(ESPERAS_BACKOFF_S)} en {espera:.0f}s (Retry-After)",
+                )
+                esperar(espera)
+                continue
+            break
+
+        if 500 <= estado < 600:
+            ultimo_error = f"HTTP {estado}"
+            if intento < len(ESPERAS_BACKOFF_S):
+                log(
+                    "WARN",
+                    f"{modelo}: {ultimo_error}; reintento {intento + 1}/"
+                    f"{len(ESPERAS_BACKOFF_S)} en {espera_fija:.0f}s",
+                )
+                esperar(espera_fija)
+                continue
+            break
+
+        ultimo_error = f"HTTP {estado}"
+        break
+
+    log("WARN", f"modelo {modelo} agotado ({ultimo_error})")
     return RespuestaVision(ok=False, error=ultimo_error)
 
 
@@ -1298,7 +1215,7 @@ def _decision_clef_unica(
             con,
             device_id=device_id,
             imagen_id=imagen_id,
-            modelo=resultado.modelo or cfg_clef.modelo_clef,
+            modelo=resultado.modelo or cfg_clef.modelo_flash,
             tokens=resultado.tokens,
             coste_usd=resultado.coste_usd,
             exito=1 if (resultado.ok and resultado.etiqueta) else 0,
@@ -1340,7 +1257,7 @@ def _decision_clef_unica(
                 imagen_id,
                 etiqueta=resultado.etiqueta,
                 confianza=resultado.confianza,
-                modelo=resultado.modelo or cfg_clef.modelo_clef,
+                modelo=resultado.modelo or cfg_clef.modelo_flash,
                 ts_ms=_clef.ahora_ms(),
                 tokens=resultado.tokens,
                 cubre=resultado.cubre,
@@ -1631,16 +1548,15 @@ def _log_resumen(resumen: ResumenPasada) -> None:
 
 
 def ejecutar_pasada(cfg: ConfigVision, clave: Clave) -> ResumenPasada:
-    """Abre la DB, valida esquema/ToS y ejecuta UNA pasada.
+    """Abre la DB, valida el esquema y ejecuta UNA pasada.
 
     Key vacia -> idle honesto (regla 13) sin tocar la red.
     """
-    validar_clave_para_modo(cfg, clave)
     if clave.tipo == "vacia":
         log(
             "INFO",
-            "IDLE: sin key de IA (DASHSCOPE_API_KEY vacia y sin auth.json del Token "
-            "Plan); el sistema funciona sin IA (regla 13). Cero llamadas.",
+            "IDLE: sin key de IA (OPENROUTER_API_KEY vacia); el sistema funciona "
+            "sin IA (regla 13). Cero llamadas.",
         )
         return ResumenPasada(idle=True)
 
@@ -1662,14 +1578,12 @@ def ejecutar_bucle(
 ) -> int:
     """Modo A daemon (``--loop``): pasadas cada ``intervalo_s`` hasta parada.
 
-    - key ``sk-sp-`` -> ``ErrorToS`` (el CLI sale con codigo != 0).
     - key vacia -> idle honesto y exit 0 (regla 13).
     """
-    validar_clave_para_modo(cfg, clave)
     if clave.tipo == "vacia":
         log(
             "INFO",
-            "IDLE: modo A sin key pay-as-you-go (DASHSCOPE_API_KEY vacia); "
+            "IDLE: modo A sin key (OPENROUTER_API_KEY vacia); "
             "el daemon NO arranca y el sistema sigue funcionando sin IA (regla 13).",
         )
         return 0
@@ -1759,7 +1673,7 @@ def aplicar_resultados(cfg: ConfigVision, datos: dict[str, Any]) -> ResumenAplic
 
         {"resultados": [
             {"imagen_id": 12, "descripcion": "1-2 frases", "etiquetas": "a, b",
-             "modelo": "qwen3.8-flash", "tokens_in": 380, "tokens_out": 120}, ...
+             "modelo": "google/gemma-4-26b-a4b-it", "tokens_in": 380, "tokens_out": 120}, ...
         ]}
 
     Respeta los topes (uno alcanzado -> registra ``tope`` y para) y usa el MISMO

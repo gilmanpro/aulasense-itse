@@ -73,8 +73,8 @@ demo NO depende de que alguien camine.
 
 ## Paso 3 — Galería: evidencia + IA + decisión Clef (2:00)
 
-Abrir la galeria: foto QVGA de evidencia por onset (cooldown 15 s), con su descripcion de IA (Qwen
-vision) y, encima, la **decision de aula de Clef**: etiqueta de la taxonomia de 6
+Abrir la galeria: foto QVGA de evidencia por onset (cooldown 15 s), con su descripcion de IA (Gemma 4
+via OpenRouter) y, encima, la **decision de aula de Clef**: etiqueta de la taxonomia de 6
 (`SIN_PERSONAS_VISIBLES`, `PERSONAS_SENTADAS`, `CIRCULACION`, `PRESENTACION_AL_FRENTE`,
 `AGLOMERACION_OTRA`, `IMAGEN_DEGRADADA`), confianza, actividad y, cuando el cubrimiento es bajo,
 el badge **REVISIÓN_HUMANA**.

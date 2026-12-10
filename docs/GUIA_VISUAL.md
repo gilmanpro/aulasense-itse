@@ -187,12 +187,11 @@ movimiento, viaja por MQTT y nunca sustituye al detector CSI.*
 ## 6. Qué dice la IA
 
 Una capa opcional de **visión con IA** describe las fotos de evidencia para poder buscarlas por
-texto en la galería. Usa un modelo de lenguaje multimodal de Qwen en **modo B "agente‑mediado"**
-(el humano/orquestador lanza cada pasada), porque los **Términos de Servicio del Token Plan**
-prohíben usar la clave `sk-sp-` en un daemon autónomo: *"la key `sk-sp-` es SOLO para uso
-interactivo en agentes — PROHIBIDO daemon autónomo con ella"* (`AGENTS.md` regla 13). Cada pasada
-está **topada por presupuesto**: techos de **120 llamadas/día y 20/hora** con deduplicación por
-hash, *backoff* ante 429 y contador persistente (`informe_metricas.md`: *"topes 120/dia 20/h"*).
+texto en la galería. Usa **Gemma 4 (`google/gemma-4-26b-a4b-it`) vía OpenRouter**, con la única clave
+`OPENROUTER_API_KEY` del `.env` (nunca impresa). Las pasadas del worker están
+**topadas por presupuesto**: techos de **120 llamadas/día y 20/hora** (cuota compartida con Clef ante
+el proveedor) con deduplicación por hash, *backoff* ante 429 y contador persistente
+(`informe_metricas.md`: *"topes 120/dia 20/h"*).
 
 Sobre las **descripciones concretas** de las imágenes, la guía es honesta con lo que hay en disco:
 el `informe_metricas.md` **no incluye el texto libre de cada descripción** (esas cadenas viven

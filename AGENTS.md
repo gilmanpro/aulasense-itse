@@ -19,8 +19,8 @@ retain=false) al broker autenticado — la regla "nunca por MQTT" de F24 queda R
 HTTP :8001 queda alternativo. El servidor (ingesta+dashboard+worker visión) corre en **WSL Debian 13**
 (systemd, venv linux, sin Docker; datos en ext4; Windows fallback). El dashboard gana **login seguro**
 (admin único, Argon2id/scrypt, cookie HttpOnly+SameSite, lockout progresivo) y **búsqueda por texto**
-en la galería (descripciones IA de Qwen vision con rate limits obligatorios y cumplimiento ToS del
-Token Plan). Credenciales de auth/IA en **`.env` ÚNICO de la raíz** (F26 D-F26-6; gitignored,
+en la galería (descripciones IA con Gemma 4 vía OpenRouter, rate limits obligatorios y cuota
+compartida entre visión y Clef). Credenciales de auth/IA en **`.env` ÚNICO de la raíz** (F26 D-F26-6; gitignored,
 generadas SOLO por código; el `claves/.env` de F25 quedó archivado como referencia histórica).
 
 ## Reglas duras
@@ -129,12 +129,12 @@ generadas SOLO por código; el `claves/.env` de F25 quedó archivado como refere
     (`firmware/parche_aulasense/`) se trackea y se publica (fuente disponible al profesor). El clon
     vendor (`firmware/espectre/`) va gitignored (reproducible por tag `3.2.0`, SIN prefijo v — `v3.2.0`
     da 404, verificado F1a). No relicenciar el vendor.
-13. **Qwen API (opcional):** solo capa opcional del dashboard/análisis. El sistema completo debe
-    funcionar con `DASHSCOPE_API_KEY` vacío. **F25: el worker de visión (§7.3 SPEC) usa la allowlist
-    TP exact-string (default `qwen3.8-flash`; qwen*-vl NO está en TP) y respeta los ToS del Token
-    Plan: la key `sk-sp-` es SOLO para uso interactivo en agentes — PROHIBIDO daemon autónomo con
-    ella (modo B agente-mediado; modo A daemon solo con key pay-as-you-go `sk-*`). Rate limits
-    obligatorios (regla 16).**
+13. **IA opcional (Gemma 4 + clef-flash vía OpenRouter):** solo capa opcional del dashboard/análisis.
+    El sistema completo debe funcionar con `OPENROUTER_API_KEY` vacía (worker en idle honesto).
+    **Enmienda 2026-12-10 (orden del dueño):** el worker de visión (§7.3 SPEC) usa
+    **`google/gemma-4-26b-a4b-it`** vía OpenRouter y la decisión de aula (§16.6) usa
+    **`cloudflare/clef-flash`**; ambos comparten la ÚNICA `OPENROUTER_API_KEY` y la cuota del
+    proveedor (sin guardas del plan anterior). Rate limits obligatorios (regla 16).**
 14. **Imágenes locales = evidencia de evento (F24, complementa regla 2):** la OV3660 se inicializa
     SOLO bajo `AULASENSE_IMAGEN=y` (default y), captura QVGA JPEG al onset con cooldown 15 s, sube por
     `POST /internal/imagen` al receptor de ingesta (LAN :8001, Bearer token `AULASENSE_UPLOAD_TOKEN`
@@ -161,7 +161,7 @@ generadas SOLO por código; el `claves/.env` de F25 quedó archivado como refere
     (BD ro/dashboard), sin serial salvo anomalía. 81 fotos reales en BD (60 con decisión Clef; NO
     "~130"). Calidad JPEG regulable post-entrega (`jpeg_quality` en `app_imagen.c:653`) via OTA.
 15. **`.env` ÚNICO en la raíz (F26 D-F26-6, SPEC §16.8 — reemplaza el `claves/.env` de F25 D-F25-9):**
-    todas las credenciales del proyecto (auth admin, IA `DASHSCOPE_API_KEY`/`OPENROUTER_API_KEY`,
+    todas las credenciales del proyecto (auth admin, IA `OPENROUTER_API_KEY` — única para visión y Clef —,
     broker, upload, PROVISION_AP, monitoreo, remoto) viven en `aulasense/.env` — archivo NUEVO único
     editable por humanos, **gitignored**, generado/migrado por `tools/consolidar_env.py --unificar`
     (valores copiados byte-a-byte por código; el modelo nunca los ve ni imprime). **Generación SOLO
@@ -172,14 +172,17 @@ generadas SOLO por código; el `claves/.env` de F25 quedó archivado como refere
     Las fuentes viejas (`claves/.env`, `claves/.env-wsl-nuevo`) quedaron archivadas como
     `claves/*.bak-f26` (gitignored); `claves/.env.example` es referencia histórica. rsync a WSL con
     `--exclude '.env'` + chmod 600. El modelo NUNCA asigna contraseñas.
-16. **Presupuesto de Credits (F25, D-F25-6, OBLIGATORIO):** toda llamada a modelos de pago (visión,
+16. **Presupuesto de llamadas de pago (F25, D-F25-6, OBLIGATORIO):** toda llamada a modelos de pago (visión,
     imagen, video, TTS) lleva **rate limit configurable** (visión: `AULASENSE_VISION_MAX_DIA=120` +
     `AULASENSE_VISION_MAX_HORA=20`, contadores persistentes), **dedupe por hash**, **backoff
     exponencial** (429 → Retry-After), **interruptible** (SIGTERM/`--stop`, estado en BD) y
     **Paso 0 de medición real** antes de lotes (1 llamada/clip de prueba → registrar `usage`/consumo
     en `.tmp/`). CERO promesas de coste sin medir (patrón E10). Video: ≤8 clips 480P 5 s, clip de
-    prueba medido ANTES del lote; si el consumo es anómalo → parar y reportar. ToS del Token Plan
-    respetados (regla 13): nada de backends autónomos con key `sk-sp-`. **Una pasada de visión a la
+    prueba medido ANTES del lote; si el consumo es anómalo → parar y reportar. **Visión (Gemma 4) y
+    decisión (clef-flash) usan la ÚNICA `OPENROUTER_API_KEY`: los topes 120/día y 20/h son la CUOTA
+    COMPARTIDA de visión+Clef ante el proveedor** (los contadores `AULASENSE_VISION_*` y
+    `AULASENSE_CLEF_*` siguen siendo independientes en BD, por lo que la suma puede superar el tope
+    real — revisar `/api/salud`). **Una pasada de visión a la
     vez (regla nacida de incidente, 2026-11-15):** el worker NO tiene lock entre instancias sobre la
     misma BD — solo puede haber UN `vision_describe.py` vivo por BD, y cada pasada se LANZA Y ESPERA
     dentro del turno del agente (prohibido dejarlas en background entre turnos); el incidente de dos

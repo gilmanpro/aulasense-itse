@@ -1,8 +1,9 @@
 """Tests F27: adaptador OpenRouter de vision + expansion semantica de busqueda.
 
-Parte A — ``cliente.resolver_clave`` acepta ``OPENROUTER_API_KEY`` (sk-or-) como
-fallback cuando DASHSCOPE esta vacia (pedido del dueño 2026-11-30; modelo VL
-barato google/gemma-3-4b-it). DashScope sigue primero (canonico, regla 13).
+Parte A — ``cliente.resolver_clave`` resuelve ``OPENROUTER_API_KEY`` (sk-or-)
+como UNICA fuente de la key (enmienda Gemma 4, 2026-12-10): entorno del
+proceso -> .env raiz (canonico F26) -> claves/.env (retro). La cadena de
+vision es de UN elemento (el modelo configurado, sin modelos de reserva).
 
 Parte B — ``clef_busqueda``: expansion de la consulta con clef-flash (1 llamada,
 N preguntas noul sobre vocabulario del aula), topes persistentes en clef_uso,
@@ -28,15 +29,14 @@ from ingesta import esquema  # noqa: E402
 from vision import clef, clef_busqueda, cliente  # noqa: E402
 
 CLAVE_OR = "sk-or-PRUEBA-f27-no-real"
-CLAVE_DASH = "sk-PRUEBA-dashscope-f27"
+CLAVE_OR_RAIZ = "sk-or-PRUEBA-f27-raiz-no-real"
 
 
 # ------------------------------------------------------------------------------
-# Parte A — resolucion de la key con fallback OpenRouter
+# Parte A — resolucion de la key (OpenRouter, fuente unica)
 # ------------------------------------------------------------------------------
 def test_clave_openrouter_desde_env(tmp_path, monkeypatch):
-    """Sin DASHSCOPE: OPENROUTER_API_KEY de env -> tipo openrouter, base OpenRouter."""
-    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    """OPENROUTER_API_KEY del entorno -> tipo openrouter, base OpenRouter."""
     monkeypatch.setenv("OPENROUTER_API_KEY", CLAVE_OR)
 
     clave = cliente.resolver_clave(
@@ -50,8 +50,7 @@ def test_clave_openrouter_desde_env(tmp_path, monkeypatch):
 
 
 def test_clave_openrouter_desde_env_raiz(tmp_path, monkeypatch):
-    """Sin DASHSCOPE en ninguna parte: OPENROUTER del .env raiz (canonico F26)."""
-    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    """Sin key en el entorno: OPENROUTER del .env raiz (canonico F26)."""
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     raiz = tmp_path / "raiz.env"
     raiz.write_text(f"OPENROUTER_API_KEY={CLAVE_OR}\n", encoding="utf-8")
@@ -63,31 +62,38 @@ def test_clave_openrouter_desde_env_raiz(tmp_path, monkeypatch):
     assert clave.base_url == cliente.BASE_OPENROUTER
 
 
-def test_dashscope_gana_sobre_openrouter(tmp_path, monkeypatch):
-    """Con ambas keys vivas gana el canonico DashScope (regla 13)."""
-    monkeypatch.setenv("DASHSCOPE_API_KEY", CLAVE_DASH)
+def test_openrouter_unica_fuente_env_gana_sobre_env_raiz(tmp_path, monkeypatch):
+    """OpenRouter es la UNICA fuente de key (enmienda Gemma 4): con la clave
+    presente en el entorno Y en el .env raiz gana el entorno (origen
+    'env:openrouter'); el tipo es siempre 'openrouter', la base la de
+    OpenRouter y el valor NUNCA se imprime."""
     monkeypatch.setenv("OPENROUTER_API_KEY", CLAVE_OR)
+    raiz = tmp_path / "raiz.env"
+    raiz.write_text(f"OPENROUTER_API_KEY={CLAVE_OR_RAIZ}\n", encoding="utf-8")
 
-    clave = cliente.resolver_clave(
-        env_path=tmp_path / "raiz.env", claves_path=tmp_path / "claves" / ".env"
-    )
+    clave = cliente.resolver_clave(env_path=raiz, claves_path=tmp_path / "claves" / ".env")
 
-    assert clave.tipo == "pay_as_you_go"
-    assert clave.base_url == cliente.BASE_PAYG
+    assert clave.tipo == "openrouter"
+    assert clave.origen == "env:openrouter"
+    assert clave.base_url == cliente.BASE_OPENROUTER
+    assert clave.valor == CLAVE_OR  # la del entorno manda sobre la del .env raiz
+    assert CLAVE_OR not in clave.descripcion_segura
 
 
-def test_cadena_openrouter_descarta_fallbacks_dashscope(tmp_path, monkeypatch):
-    """Con key OpenRouter: modelo configurado + 'auto'; los qwen* NO se piden."""
+def test_cadena_de_un_solo_modelo_pide_solo_el_configurado(tmp_path, monkeypatch):
+    """La cadena de vision es de UN elemento (D-A, enmienda Gemma 4): solo se
+    pide el modelo configurado; agotados los reintentos la llamada falla
+    honesta (ok=False) SIN cambiar de modelo."""
     db = _crear_db_clef(tmp_path)
     monkeypatch.setenv("AULASENSE_DB", str(db))
     monkeypatch.setenv("OPENROUTER_API_KEY", CLAVE_OR)
-    cfg = cliente.construir_config(db=str(db), modelo="google/gemma-3-4b-it")
+    cfg = cliente.construir_config(db=str(db), modelo="modelo-de-prueba-f27")
     clave = cliente.Clave(CLAVE_OR, "openrouter", "prueba")
 
     modelos_pedidos: list[str] = []
 
     class _Fake:
-        status_code = 429  # agota cada modelo sin exito
+        status_code = 429  # agota cada intento sin exito
 
         headers = {}
         text = "{}"
@@ -105,8 +111,9 @@ def test_cadena_openrouter_descarta_fallbacks_dashscope(tmp_path, monkeypatch):
     respuesta = cliente.llamar_vision(cfg, clave, "data:image/jpeg;base64,xx")
 
     assert respuesta.ok is False
-    assert set(modelos_pedidos) == {"google/gemma-3-4b-it", "auto"}
-    assert not any(m.startswith("qwen") for m in modelos_pedidos)
+    assert cfg.cadena == ("modelo-de-prueba-f27",)  # cadena de UN elemento
+    assert modelos_pedidos  # hubo reintentos...
+    assert set(modelos_pedidos) == {"modelo-de-prueba-f27"}  # ...del MISMO modelo
 
 
 def test_hint_contenido_error_y_finish_reason():

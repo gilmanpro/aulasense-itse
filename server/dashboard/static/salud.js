@@ -485,7 +485,7 @@ function pintarConsumo(consumo) {
   const datos = consumo || {};
   const topes = datos.topes || {};
   contenedor.appendChild(bloqueConsumo(
-    "Visión (Qwen) — llamadas",
+    "Visión (Gemma) — llamadas",
     datos.vision,
     topes.vision_dia,
     topes.vision_hora,
@@ -496,7 +496,7 @@ function pintarConsumo(consumo) {
     datos.clef,
     topes.clef_dia,
     topes.clef_hora,
-    "Cuenta solo las llamadas que pudieron consumir Credits (las locales no).",
+    "Cuenta solo las llamadas que pudieron generar consumo (las locales no).",
   ));
 }
 

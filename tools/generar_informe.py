@@ -15,7 +15,7 @@ se activan solos) y estados de visión sin tocar el código.
 Texto estático permitido (regla de la especificación): narrativa de contexto, arquitectura y
 limitaciones conceptuales; todo lo medible se interpola.
 
-Los temporales (snapshot de BD, crops de privacidad, frames del video, imágenes reescaladas)
+Los temporales (snapshot de BD, crops de privacidad, frames del video, imágenes redimensionadas)
 viven en `aulasense/.tmp/f6a_*` (regla 8) y no se commitean.
 
 F26-f2 (2026-11-17): el generador se EXTIENDE a la realidad F26 — la presentación recorre el
@@ -1642,7 +1642,7 @@ def _seccion_resultados(doc, cifras, datos, cont):
     pres = datos["presupuesto"]
     media = pres.get("media_tok")
     _p(doc, (
-        f"El worker de visión (modo agente-mediado, modelo qwen3.8-flash) describió "
+        f"El worker de visión (descripción IA por imagen, modelo Gemma 4 vía OpenRouter) describió "
         f"{num(vis['hecho'], 0)} imágenes reales con un consumo total de "
         f"{num(vis['tokens'], 0)} tokens"
         + (f", lo que da una media medida de {num(media, 1)} tokens/imagen" if media else "")
@@ -1770,12 +1770,13 @@ def _seccion_clef(doc, cifras, datos, cont):
         f"llamadas API + {num(costes.get('clef_uso_filas_tope'), 0)} rechazos por tope · "
         f"{num(costes.get('clef_tokens'), 0)} tokens · "
         f"${num(costes.get('clef_coste_usd'), 5)} USD · 0 fallos ni refusals.",
-        "Matrícula honesta de subestimación: la pata flash de las escaladas no se audita por "
-        "separado; el coste real es ~5-10 % mayor (mejora de 1 línea anotada, no aplicada).",
+        "Matrícula honesta de subestimación: las llamadas intermedias del periodo previo a "
+        "F27-k3 no se auditan por separado; el coste real de ese periodo es ~5-10 % mayor "
+        "(mejora de 1 línea anotada, no aplicada).",
         f"Visión del mismo día: "
         f"{num(((costes.get('vision_uso_dia') or {}).get('llamadas')), 0)} llamadas · "
         f"{num(((costes.get('vision_uso_dia') or {}).get('tokens_total')), 0)} tokens "
-        "(la clave del Token Plan factura en Credits del plan, sin USD por llamada).",
+        "(visión y decisión comparten la clave de OpenRouter; su facturación es por uso).",
     ])
     _p(doc, (
         "Limitación de la capa: no existe ground truth de etiquetas de escena, así que se "
@@ -2354,7 +2355,7 @@ def _lamina_roadmap(prs, datos, cifras):
     ]
     derecha = [
         "7 — Broker del dueño y túneles de publicación wsl-port",
-        "8 — Fotos-evidencia y visión IA (Qwen)",
+        "8 — Fotos-evidencia y visión IA (Gemma 4)",
         "9 — Decisión de aula con Clef (+ hallazgo honesto)",
         "10 — Dataset y análisis (métricas con n)",
         "11 — Operación F26: OTA por aire, rollback, portal, /salud",
@@ -2414,7 +2415,7 @@ def _lamina_b2_arquitectura(prs, datos):
         "servidor JAMÁS alcanza a la placa. Recovery remoto = rollback de la OTA.",
         "Publicación: dashboard :8100 → túnel → :10062; OTA :8101 → túnel → :10064. "
         "HTTP :8001 queda LAN-only alternativo.",
-        "IA opcional: visión Qwen (Token Plan) y decisión Clef (OpenRouter Decisions API).",
+        "IA opcional: visión Gemma 4 y decisión Clef (ambas vía OpenRouter).",
     ], Inches(0.75), Inches(1.75), Inches(5.6), Inches(4.6), tam=12.5)
     _imagen_ppt(lamina, preparar_imagen(RAIZ / "assets" / "diagrama_tecnico_contexto.png", 1500),
                 Inches(6.5), Inches(1.7), Inches(6.2), Inches(2.75))
@@ -2542,7 +2543,7 @@ def _lamina_b7_broker(prs, datos):
 
 
 def _lamina_b8_vision(prs, datos):
-    lamina = _nueva_lamina(prs, "Paso 8 — Fotos-evidencia y visión IA (Qwen)", "Describir sin prometer")
+    lamina = _nueva_lamina(prs, "Paso 8 — Fotos-evidencia y visión IA (Gemma 4)", "Describir sin prometer")
     _caja_codigo(lamina, datos["snippets"]["vision_payload"], Inches(0.75), Inches(1.75),
                  Inches(6.1), Inches(2.75))
     cm = ((datos.get("clef") or {}).get("costes_medidos") or {})
@@ -2562,7 +2563,7 @@ def _lamina_b8_vision(prs, datos):
         consumo = ("Consumo F26: sin clef_resumen.json al generar (no se inventa: ver la "
                    "tabla vision_uso en el informe).")
     _bullets(lamina, [
-        "El worker tools/vision_describe.py --once es AGENTE-MEDIADO (ToS del Token Plan): "
+        "El worker tools/vision_describe.py --once es AGENTE-MEDIADO: "
         "una pasada viva a la vez, lanzada y esperada dentro del turno.",
         "Rate limits medidos y persistentes: 120 imágenes/día y 20/hora, dedupe por hash y "
         "backoff exponencial ante 429; Paso 0 de medición antes de cada lote.",
@@ -3063,7 +3064,7 @@ def verificar_salidas(ruta_docx, ruta_pptx, cifras, limite_mb=10, datos=None):
         for residuo in ("None", "FALTA_SNIPPET"):
             marca("OK" if residuo not in plana else "FALLA",
                   f"cero «{residuo}» (fuera de snippets) en {origen}")
-        for secreto in ("itse-aulasense", "sk-sp-", "sk-[A-Za-z0-9]"):
+        for secreto in ("itse-aulasense", "sk-or-", "sk-[A-Za-z0-9]"):
             encontrado = re.search(re.escape(secreto), plana) if "sk-[" not in secreto \
                 else re.search(secreto, plana)
             marca("OK" if not encontrado else "FALLA",

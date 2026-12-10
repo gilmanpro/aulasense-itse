@@ -125,21 +125,21 @@ def test_unificar_dry_run_no_escribe(tmp_path, capsys):
 @pytest.mark.parametrize("loader", ("cliente", "auth"), ids=("vision.cliente", "dashboard.auth"))
 def test_raiz_gana_sobre_claves(tmp_path, monkeypatch, loader):
     raiz = tmp_path / "env_raiz"
-    raiz.write_text("DASHSCOPE_API_KEY=sk-raiz-prueba\nAULASENSE_ADMIN_PASSWORD=pass-raiz\n", encoding="utf-8")
+    raiz.write_text("OPENROUTER_API_KEY=sk-raiz-prueba\nAULASENSE_ADMIN_PASSWORD=pass-raiz\n", encoding="utf-8")
     claves = tmp_path / "claves" / ".env"
     claves.parent.mkdir(parents=True)
-    claves.write_text("DASHSCOPE_API_KEY=sk-claves-prueba\nAULASENSE_ADMIN_PASSWORD=pass-claves\nSOLO_CLAVES=retro-ok\n", encoding="utf-8")
+    claves.write_text("OPENROUTER_API_KEY=sk-claves-prueba\nAULASENSE_ADMIN_PASSWORD=pass-claves\nSOLO_CLAVES=retro-ok\n", encoding="utf-8")
     monkeypatch.setenv("AULASENSE_ENV_RAIZ", str(raiz))
     monkeypatch.setenv("AULASENSE_CLAVES_ENV", str(claves))
-    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("AULASENSE_ADMIN_PASSWORD", raising=False)
 
     valor = (cliente if loader == "cliente" else auth).valor_env
-    assert valor("DASHSCOPE_API_KEY") == "sk-raiz-prueba"      # raiz canonica gana
+    assert valor("OPENROUTER_API_KEY") == "sk-raiz-prueba"      # raiz canonica gana
     assert valor("AULASENSE_ADMIN_PASSWORD") == "pass-raiz"
     assert valor("SOLO_CLAVES") == "retro-ok"                  # lectura retro funciona
-    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-proceso-prueba")
-    assert valor("DASHSCOPE_API_KEY") == "sk-proceso-prueba"   # el proceso manda a todo
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-proceso-prueba")
+    assert valor("OPENROUTER_API_KEY") == "sk-proceso-prueba"   # el proceso manda a todo
 
 
 def test_cargar_env_fusion_raiz_gana(tmp_path, monkeypatch):
@@ -185,7 +185,7 @@ def test_env_real_define_las_claves_nuevas_f26():
         "OPENROUTER_API_KEY",
         "AULASENSE_CLEF_MAX_DIA", "AULASENSE_CLEF_MAX_HORA",
         "AULASENSE_CLEF_MODELO_FLASH", "AULASENSE_CLEF_MODELO",
-        "AULASENSE_CLEF_UMBRAL_ESCALADO", "AULASENSE_CLEF_NOUL_CUBRE_MIN",
+        "AULASENSE_VISION_MODELO", "AULASENSE_CLEF_NOUL_CUBRE_MIN",
         "AULASENSE_CLEF_DEGRADADA_MIN",
         "AULASENSE_SALUD_TELEMETRIA_MAX_MIN", "AULASENSE_SALUD_STALE_CRIT_MIN",
         "AULASENSE_SALUD_DISCO_WARN_PCT", "AULASENSE_SALUD_RSSI_WARN_DBM",

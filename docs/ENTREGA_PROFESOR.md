@@ -21,7 +21,7 @@ Al entrar vera:
 - **Eventos en tiempo real**: cada deteccion de `motion` del chip, con senales del nodo (temperatura
   del die, tasa CSI) refrescados por WebSocket.
 - **Galeria de evidencia fotografica**: 1 foto QVGA por evento, cada una con la **descripcion
-  generada por IA** (Qwen vision), su **decision de aula con Clef** (etiqueta + confianza + badge
+  generada por IA** (vision con Gemma 4 via OpenRouter), su **decision de aula con Clef** (etiqueta + confianza + badge
   de revision humana cuando corresponde) y su estado QC honesto. Hoy: **81 fotos reales**
   (**60 con decision Clef**).
 - **Busqueda por texto**: consulte la galeria escribiendo en espanol lo que busca ("alguien camina
@@ -111,7 +111,7 @@ La fase final anadio tres capacidades demostradas **en la placa viva (build f26.
   `clef-flash` CON la imagen (evidencia F27-k: acepta `image_url`, ~$0,0000165/llamada); si decide
   `IMAGEN_DEGRADADA` con confianza ≥ 0,70 gemma no describe la foto. Taxonomia de 6 etiquetas (`SIN_PERSONAS_VISIBLES`,
   `PERSONAS_SENTADAS`, `CIRCULACION`, `PRESENTACION_AL_FRENTE`, `AGLOMERACION_OTRA`,
-  `IMAGEN_DEGRADADA`), con badge REVISION_HUMANA y topes de Credits (120/dia, 20/hora) precedidos
+  `IMAGEN_DEGRADADA`), con badge REVISION_HUMANA y topes compartidos vision+Clef (120/dia, 20/hora) precedidos
   de medicion real (Paso 0: 809 tokens / $1,54e-5 / 747 ms). Medido sobre 81 fotos: **60 decisiones**,
   distribucion DEGRADADA 45 (**75 %**), SIN_PERSONAS 14, CIRCULACION 1; confianza media 0,648;
   REVISION_HUMANA 44/60. **Hallazgo honesto**: *decodificable ≠ legible* — calidad media 0,067 en

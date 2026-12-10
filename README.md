@@ -28,8 +28,8 @@ evidencia** (cooldown 15 s) y la envía por **MQTT al broker autenticado** (topi
 retain=false — D-F25-1; norma N1: la MISMA conexión persistente del nodo) con **fallback HTTP :8001**
 (norma N2, **LAN-only/opcional**); el destino final sigue siendo **solo el servidor local del
 proyecto — nunca la nube**.
-Galería en el dashboard **con login** y **búsqueda por descripción IA** (worker Qwen modo B
-agente-mediado, rate limits + presupuesto de Credits; Fix F/S contra byte-loss de captura). La **IA
+Galería en el dashboard **con login** y **búsqueda por descripción IA** (worker de visión con Gemma 4 vía
+OpenRouter, rate limits — cuota compartida con Clef — + presupuesto medido; Fix F/S contra byte-loss de captura). La **IA
 principal es el detector CSI en-chip**; la capa de visión persona en-chip (esp-dl) sigue opcional
 default n (spike re-encuadrado a backend — PLAN §12.8). **Privacidad acotada** (consentimiento,
 retención purgable, sin caras-ML): el CSI crudo nunca sale del chip; la imagen es evidencia accesoria,
@@ -53,7 +53,7 @@ EDGE (ESP32-S3, sitio remoto)   VPS (SOLO broker + túneles)      SERVER WSL deb
 ESPectre Native            →    Mosquitto :14769 TCP         →   ingesta MQTT = writer único SQLite (ext4)    →   EDA + modelo
 + detector ML CSI                (auth; eventos + imagen           dashboard :8100 ─túnel─► VPS :10062 (login)     sklearn (F5a)
 + foto-evidencia QVGA              b64, retain=false)             estático OTA :8101 ─túnel─► VPS :10064      run_analisis.ps1
-+ buzzer/WS2812                  túneles SSH wsl-port             workers visión (DASHSCOPE) + Clef               docs/entrega/
++ buzzer/WS2812                  túneles SSH wsl-port             workers visión (Gemma 4) + Clef               docs/entrega/
 + die temp (proxy de carga)      (pub-aulasense-*)                    (OpenRouter Decisions)                          validación manual
 ```
 
@@ -128,7 +128,7 @@ aulasense/
 │   ├─ ingesta/             # suscriptor MQTT (+decoder image) → SQLite WAL + CSV + receptor N2
 │   ├─ dashboard/           # FastAPI + WS + Chart.js + galería/búsqueda + login (auth.py) + /salud F26
 │   ├─ vision/              # cliente worker visión modo B (rate limits, presupuesto, QC local)
-│   │                       #   + clef.py (decisión de aula F26, cascada clef-flash→clef)
+│   │                       #   + clef.py (decisión de aula F26, 1 llamada clef-flash con imagen, F27-k3)
 │   ├─ deploy/              # units systemd WSL + README_wsl.md (debian-aulasense, VPS 10062)
 │   │                       #   + aulasense-ota.service (estático :8101 → túnel VPS :10064)
 │   ├─ ble/  fuentes/  datos/  tests/   # (BLE opcional; openmeteo; DB/imagenes gitignored; pytest)

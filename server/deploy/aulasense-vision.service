@@ -1,10 +1,8 @@
 # AulaSense — worker de vision IA (F25-d2). INSTALADA pero DISABLED en F25-b1: el entrypoint
-# tools/vision_describe.py YA existe (b99e185), pero el daemon SOLO es legal con key
-# pay-as-you-go sk-* (modo A). Con la key del Token Plan sk-sp- (default) la guarda ToS la
-# RECHAZA: la descripcion corre en modo B agente-mediado (tools/vision_describe.py --once).
-# ToS del Token Plan (AGENTS.md regla 13): modo A daemon SOLO con key pay-as-you-go sk-*;
-# una key sk-sp- (Token Plan) es SOLO para uso interactivo en agentes y el codigo de d2
-# la rechaza. Rate limits obligatorios (regla 16): AULASENSE_VISION_MAX_DIA/MAX_HORA.
+# tools/vision_describe.py YA existe (b99e185); la descripcion IA corre con Gemma 4
+# (google/gemma-4-26b-a4b-it) via OpenRouter, con la MISMA key que la decision Clef.
+# Rate limits obligatorios (regla 16): AULASENSE_VISION_MAX_DIA/MAX_HORA; al compartir la
+# clave de OpenRouter con Clef, el limite del proveedor es comun a ambos workers.
 # Instalación (root dentro de WSL): ver server/deploy/README_wsl.md.
 #
 # --- Porque sigue DISABLED y nadie la enciende "de rebote" (verificado 2026-11-15) ---
@@ -12,12 +10,10 @@
 #   las unicas Wants= apuntan a network-online.target; dashboard/ingesta no la listan).
 # * tools/wsl_aulasense.ps1 (verbo start) habilita SOLO ingesta+dashboard (Units[0..1]).
 # * README_wsl.md instruye explicitamente `systemctl disable aulasense-vision.service`.
-# * Guarda en profundidad: aunque se enable/start con una key sk-sp-, el CLI sale con
-#   ErrorToS != 0 ANTES de llamar al modelo (server/vision/cliente.py:500) y Restart
-#   queda acotado por StartLimitBurst=3/300s. El [Install] se CONSERVA a proposito: solo
-#   tiene efecto si el dueño migra a key sk-* (modo A legal), nunca por dependencias.
+# * Restart queda acotado por StartLimitBurst=3/300s. El [Install] se CONSERVA a proposito:
+#   solo tiene efecto si el dueño habilita el bucle autonomo, nunca por dependencias.
 [Unit]
-Description=AulaSense worker de vision IA (descripcion de imagenes; modo A sk-* unicamente)
+Description=AulaSense worker de vision IA (descripcion de imagenes)
 Documentation=file:///home/aulasense/aulasense/server/deploy/README_wsl.md
 Wants=network-online.target
 After=network-online.target aulasense-ingesta.service
@@ -29,19 +25,17 @@ Type=simple
 User=aulasense
 Group=aulasense
 WorkingDirectory=/home/aulasense/aulasense
-# DASHSCOPE_API_KEY SOLO por el EnvironmentFile = .env UNICO de la raiz (F26,
+# OPENROUTER_API_KEY SOLO por el EnvironmentFile = .env UNICO de la raiz (F26,
 # SPEC 16.8; auth/IA migradas ahi, regla 15); jamas por argv. El log del cliente
-# nunca imprime la key (solo su tipo/prefijo).
+# nunca imprime la key (solo su tipo/origen/longitud).
 EnvironmentFile=/home/aulasense/aulasense/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=AULASENSE_DB=/home/aulasense/aulasense-datos/aulasense.db
 Environment=AULASENSE_DATOS_DIR=/home/aulasense/aulasense-datos
-# Flag real del modo A: --loop (SPEC §7.3 / vision_describe.py:97). NO existe --daemon.
+# Flag del bucle: --loop (SPEC §7.3 / vision_describe.py:97). NO existe --daemon.
 # F27-h (orden del dueño 2026-12-01): el rate limit es POR FOTO TOMADA, no por
 # modelo — cadencia AULASENSE_VISION_FPM (default 2 fotos/min, leida del .env)
 # y pasada cada 30 s para que las fotos nuevas se procesen SOLAS (sin agente).
-# La key activa es OpenRouter pay-as-you-go (sk-or-, modo A legal); la guarda
-# ToS solo rechaza sk-sp- (Token Plan) en modo A.
 ExecStart=/home/aulasense/venvs/aulasense/bin/python tools/vision_describe.py --loop --intervalo 30
 Restart=on-failure
 RestartSec=30

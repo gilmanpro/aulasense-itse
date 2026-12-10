@@ -1882,3 +1882,12 @@ worker = `tools/wa_alertas.py`, node = `/home/aulasense/node/bin/node`, puerto =
 - `server/deploy/` en WSL tiene un fichero extra (`distro-8100`) que no está en el repo de Windows: el rsync
   con `--delete` lo borraría. **Verificar con `--dry-run` antes de sincronizar** (y no borrar nada que el
   dueño tenga solo en la distro).
+
+---
+
+## Enmienda 2026-12-10 (orden del dueño)
+
+El par de modelos vigente para la capa de visión/decisión es **Gemma 4 (`google/gemma-4-26b-a4b-it`,
+descripción de imágenes) + `cloudflare/clef-flash` (decisión de aula)**, ambos vía OpenRouter con la
+única `OPENROUTER_API_KEY`; el par de F25–F27 queda derogado. Las decisiones históricas de este PLAN
+se conservan como registro; el detalle vigente está en SPEC §7.3 y §16.6.

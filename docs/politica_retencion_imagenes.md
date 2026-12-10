@@ -159,7 +159,7 @@ del plazo de 30 días**. Procedimiento del responsable:
 
 ## 6. Retención de descripciones y decisiones de IA
 
-- Las **descripciones** (Qwen visión) y las **decisiones de aula** (Clef) se **conservan sin plazo
+- Las **descripciones** (visión Gemma 4 vía OpenRouter) y las **decisiones de aula** (Clef) se **conservan sin plazo
   de caducidad automática** junto con la fila, porque son el insumo no-personal del dataset
   académico del curso (búsqueda por texto, distribución de escenas, métricas de la entrega).
 - **Contenido esperado:** frases generales sobre la escena ("se observa movimiento frente al
@@ -184,7 +184,7 @@ del plazo de 30 días**. Procedimiento del responsable:
 | Repositorio Git | **no entra nunca**: `datos/imagenes/` está gitignored (`../AGENTS.md` regla 14) | n/a |
 | Broker MQTT del dueño (`broker.gilman.pro:14769`) | **solo transporte**: topic `image` con `retain=false` y QoS 0 → la foto **no persiste en el broker**; un reinicio del broker no la conserva ni la reenvía (`../AGENTS.md` regla 2, D-F25-1; `../SPEC.md` §6.2) | no |
 | VPS público (`167.114.169.134`) | **solo broker + túneles SSH**; no ejecuta código del proyecto ni guarda datos. La publicación del dashboard (`:10062`) requiere login; el estático OTA (`:10064`) sirve únicamente `manifest.json` + binarios de firmware y **jamás** forma parte de la superficie de datos personales (`../SPEC.md` §15/§16.9/§16.10; índice de esta carpeta: [`README.md`](README.md), "Cómo ver el sistema") | no |
-| Servicios de IA opcionales (QwenCloud; OpenRouter/Clef) | procesamiento momentáneo para producir **texto**; no son destino de almacenamiento en el proyecto (detalle y opción de desactivación: `consentimiento_aula.md` §5) | no (en nuestro sistema) |
+| Servicios de IA opcionales (Google (Gemma 4) y Cloudflare (clef-flash) vía OpenRouter) | procesamiento momentáneo para producir **texto**; no son destino de almacenamiento en el proyecto (detalle y opción de desactivación: `consentimiento_aula.md` §5) | no (en nuestro sistema) |
 | **Copias de seguridad** | el repo **no automatiza backups**. Si el responsable crea una copia de la BD o de `datos/imagenes/` (p. ej. antes de un cutover de distro WSL), dicha copia **hereda esta política**: mismo plazo, misma herramienta de purga aplicable sobre ella y misma custodia local (cifrado en reposo recomendado, fuera de rutas sincronizadas con la nube) | según la copia |
 
 **Filtro de integridad en origen (complemento de minimización):** los frames corruptos se descartan

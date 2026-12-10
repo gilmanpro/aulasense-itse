@@ -34,7 +34,7 @@ Reglas duras respetadas
   SIN tocar claims en vuelo (liberar_stale = patrón cliente.py:727-753).
 * **IMAGEN_DEGRADADA LOCAL sin llamada** para JPEG no decodificables (reutiliza
   ``cliente.jpeg_utilizable`` importado, sin modificar cliente.py): fila a
-  ``hecho`` con ``decision_modelo='local'`` y 0 Credits.
+  ``hecho`` con ``decision_modelo='local'`` y 0 llamadas.
 * **Dedupe por ``hash_sha256``**: una foto ya decidida no se vuelve a decidir.
 * **Rate limits persistentes** (regla 16): topes moviles dia/hora contados
   desde la tabla ``clef_uso`` (``AULASENSE_CLEF_MAX_DIA=120`` /
@@ -91,21 +91,17 @@ PASO0_SALIDA_DEFECTO = ROOT / ".tmp" / "f26_clef_paso0.json"
 
 # --- Contrato de la API Clef (primitivas.md:8-28) ------------------------------
 URL_DECISIONES = "https://openrouter.ai/api/alpha/decisions"
-MODELO_FLASH_DEFECTO = "cloudflare/clef-flash"
-# F27-k3 (orden del dueño 2026-12-04): la decisión con imagen usa
-# cloudflare/clef-flash. La evidencia F27-k (.tmp/f27_prueba_clefflash_imagen.md,
-# llamada real con image_url) demostró que clef-flash SÍ acepta y usa la imagen
-# y cuesta ~$0.0000165/llamada — menos Credits que cloudflare/clef. Sustituye la
-# decisión F27-k2 con cloudflare/clef (revocada por esta orden).
-MODELO_CLEF_DEFECTO = "cloudflare/clef-flash"
+# F27-k3 (orden del dueño 2026-12-04): la decisión de aula es UNA sola llamada
+# con imagen por foto, siempre con cloudflare/clef-flash. La
+# evidencia F27-k (.tmp/f27_prueba_clefflash_imagen.md, llamada real con
+# image_url) demostró que clef-flash SÍ acepta y usa la imagen
+# (~$0.0000165/llamada).
+MODELO_DEFECTO = "cloudflare/clef-flash"
 MODELO_LOCAL = "local"
 
 # Defaults de presupuesto (regla 16 / SPEC §16.6).
 MAX_DIA_DEFECTO = 120
 MAX_HORA_DEFECTO = 20
-# Legado F26: con la decision unica (F27-c/k3) ya NO se escala; se conserva
-# porque el CLI expone --umbral y .env lo declara (no tiene efecto en la pasada).
-UMBRAL_ESCALADO_DEFECTO = 0.6
 # F27-j: bajo esta confianza, un IMAGEN_DEGRADADA del modelo NO omite la foto —
 # gemma la describe igual ("me salen imagenes buenas degradadas", orden dueño).
 # F27-k3 (2026-12-04): se MANTIENE 0.70. La calibración con clef-flash
@@ -212,8 +208,6 @@ class ConfigClef:
     env_path: Path
     claves_path: Path
     modelo_flash: str
-    modelo_clef: str
-    umbral_escaldado: float
     max_dia: int
     max_hora: int
     limite: int
@@ -254,7 +248,6 @@ class ResumenPasadaClef:
     errores: int = 0
     omitidas: int = 0
     degradadas: int = 0
-    escaladas: int = 0
     llamadas: int = 0
     tope: str | None = None
     parada: str | None = None
@@ -309,7 +302,7 @@ def _entero(nombre: str, defecto: int, minimo: int = 0) -> int:
 
 
 def _flotante(nombre: str, defecto: float, minimo: float, maximo: float) -> float:
-    """Flotante de configuracion acotado (umbral de escalado)."""
+    """Flotante de configuracion acotado (umbrales de confianza)."""
     crudo = cliente.valor_env(nombre, "").strip()
     if not crudo:
         return defecto
@@ -340,11 +333,9 @@ def construir_config(
     env: str | Path | None = None,
     claves: str | Path | None = None,
     modelo_flash: str | None = None,
-    modelo_clef: str | None = None,
     max_dia: int | None = None,
     max_hora: int | None = None,
     limite: int | None = None,
-    umbral: float | None = None,
 ) -> ConfigClef:
     """Resuelve la configuracion Clef: flags > entorno > ``.env`` > defaults.
 
@@ -367,19 +358,7 @@ def construir_config(
         modelo_flash=(
             (modelo_flash or cliente.valor_env("AULASENSE_CLEF_MODELO_FLASH", ""))
             .strip()
-            or MODELO_FLASH_DEFECTO
-        ),
-        modelo_clef=(
-            (modelo_clef or cliente.valor_env("AULASENSE_CLEF_MODELO", ""))
-            .strip()
-            or MODELO_CLEF_DEFECTO
-        ),
-        umbral_escaldado=(
-            umbral
-            if umbral is not None
-            else _flotante(
-                "AULASENSE_CLEF_UMBRAL_ESCALADO", UMBRAL_ESCALADO_DEFECTO, 0.0, 1.0
-            )
+            or MODELO_DEFECTO
         ),
         umbral_degradada=_flotante(
             "AULASENSE_CLEF_DEGRADADA_MIN", UMBRAL_DEGRADADA_DEFECTO, 0.0, 1.0
@@ -448,7 +427,7 @@ def seleccionar_pendientes(
     """Candidatas: ``vision_estado='hecho' AND decision_estado='pendiente'``.
 
     Solo PROPONE filas: el reclamo real es ``reclamar_decision`` por fila
-    (atomico). Las filas purgadas se excluyen (sin archivo no hay escalado).
+    (atomico). Las filas purgadas se excluyen (sin archivo no hay decisión).
     """
     sentido = "DESC" if str(orden).strip().lower() == "desc" else "ASC"
     filas = con.execute(
@@ -520,7 +499,7 @@ def liberar_decision_stale(
 # Rate limits persistentes (tabla clef_uso, ventana movil dia/hora)
 # ------------------------------------------------------------------------------
 def contar_uso(con: sqlite3.Connection, ahora: int) -> tuple[int, int]:
-    """(llamadas_dia, llamadas_hora) que pudieron consumir Credits.
+    """(llamadas_dia, llamadas_hora) que pudieron generar consumo.
 
     Excluye: ``modelo='local'`` (IMAGEN_DEGRADADA local, 0 llamadas) y las filas
     ``detalle='tope'`` (no hubo llamada). Conservador como vision: los intentos
@@ -703,8 +682,7 @@ def construir_questions() -> dict[str, Any]:
 
 def construir_payload(cfg: ConfigClef, state: Any) -> dict[str, Any]:
     """Envelope POST /api/alpha/decisions (primitivas.md:8-28)."""
-    modelo = cfg.modelo_flash if not isinstance(state, list) else cfg.modelo_clef
-    return {"model": modelo, "state": state, "questions": construir_questions()}
+    return {"model": cfg.modelo_flash, "state": state, "questions": construir_questions()}
 
 
 def construir_state_con_imagen(state_obj: dict[str, Any], data_uri: str) -> list[Any]:
@@ -1086,7 +1064,7 @@ def procesar_pasada(
         hash_imagen = str(fila["hash_sha256"])
 
         # CLAIM atomico (patrón cliente.py:688-712): si otra pasada se la adelanto,
-        # rowcount 0 -> continue SIN llamar a la API (cero Credits duplicados).
+        # rowcount 0 -> continue SIN llamar a la API (sin consumo duplicado).
         if not reclamar_decision(con, imagen_id):
             log(
                 "INFO",
@@ -1125,7 +1103,7 @@ def procesar_pasada(
             log("WARN", f"imagen {imagen_id}: no se pudo leer ({exc}); 'error'")
             continue
 
-        # JPEG no decodificable -> IMAGEN_DEGRADADA LOCAL, 0 llamadas, 0 Credits.
+        # JPEG no decodificable -> IMAGEN_DEGRADADA LOCAL, 0 llamadas, sin consumo.
         ok_jpeg, motivo = cliente.jpeg_utilizable(crudo)
         if not ok_jpeg:
             ts = ahora_ms()
@@ -1157,7 +1135,7 @@ def procesar_pasada(
             log(
                 "INFO",
                 f"imagen {imagen_id}: {motivo}; IMAGEN_DEGRADADA local SIN llamada "
-                "(cero Credits)",
+                "(sin consumo)",
             )
             continue
 
@@ -1166,8 +1144,6 @@ def procesar_pasada(
         )
         resumen.procesadas += 1
         resumen.llamadas += llamadas
-        if llamadas > 1:
-            resumen.escaladas += 1
         ts = ahora_ms()
 
         if resultado.ok and resultado.etiqueta:
@@ -1193,13 +1169,12 @@ def procesar_pasada(
                 coste_usd=resultado.coste_usd,
                 exito=1,
                 detalle=(
-                    # Causa ORIGINAL del escalado fallido (clef.py:952-956 escribe
-                    # 'escalado_fallo' o 'escalado_refusal' en ``flash.error``): se
-                    # conserva tal cual; aplastarla a 'escalado_fallo' perdia la
-                    # distincion refusal-vs-API-error en la auditoria (GATE-F26-M1).
+                    # Causa ORIGINAL del fallo previo (refusal vs error de API):
+                    # se conserva tal cual; aplastarla perdia la distincion
+                    # refusal-vs-API-error en la auditoria (GATE-F26-M1).
                     resultado.error
                     if resultado.error
-                    else ("escalado" if llamadas > 1 else "directo")
+                    else "directo"
                 ),
             )
             resumen.hechas += 1
@@ -1213,7 +1188,7 @@ def procesar_pasada(
             # F27-c (hallazgo 2026-12-01, ids 29/30/55): la API rechaza la imagen
             # con "could not decode image: broken data stream" (PIL la acepta en
             # modo tolerante, la API no). Es una foto PARTIDA de verdad ->
-            # IMAGEN_DEGRADADA LOCAL (0 credits extra, sin reintento inútil),
+            # IMAGEN_DEGRADADA LOCAL (sin consumo extra, sin reintento inútil),
             # mismo criterio que el QC local del JPEG corrupto.
             if "could not decode image" in (resultado.error or ""):
                 _guardar_decision(
@@ -1249,7 +1224,7 @@ def procesar_pasada(
                 log(
                     "INFO",
                     f"imagen {imagen_id}: la API no pudo decodificar la imagen; "
-                    "IMAGEN_DEGRADADA local (0 credits extra)",
+                    "IMAGEN_DEGRADADA local (sin consumo extra)",
                 )
                 continue
             # Fail-closed: refusal total o fallo de API -> 'error' (revisión).
@@ -1277,8 +1252,8 @@ def procesar_pasada(
 def _log_resumen(resumen: ResumenPasadaClef) -> None:
     log(
         "INFO",
-        f"pasada clef terminada: hechas={resumen.hechas} (degradadas={resumen.degradadas}, "
-        f"escaladas={resumen.escaladas}) errores={resumen.errores} omitidas={resumen.omitidas} "
+        f"pasada clef terminada: hechas={resumen.hechas} (degradadas={resumen.degradadas}) "
+        f"errores={resumen.errores} omitidas={resumen.omitidas} "
         f"llamadas={resumen.llamadas} tope={resumen.tope or 'no'} parada={resumen.parada or 'no'}",
     )
 
