@@ -1,0 +1,8 @@
+﻿%%{init: {"theme":"base", "themeVariables":{"primaryColor":"#F7F7F7","primaryBorderColor":"#225082","primaryTextColor":"#424242","lineColor":"#225082","tertiaryColor":"#FFFFFF","fontFamily":"Helvetica, Arial, sans-serif","fontSize":"20px"},"flowchart":{"curve":"basis","nodeSpacing":60,"rankSpacing":90}}}%%
+flowchart LR
+ A[Comando MQTT<br/>aulasense_ota<br/>check / apply]:::destacado --> B[Manifiesto JSON<br/>+ binario por HTTP] --> C[Verificacion<br/>SHA-256 + size] --> D[Escritura en<br/>particion inactiva ota_1] --> E[Reboot +<br/>self-check 90 s] --> F[Confirmar build]:::ok
+ E -->|falla| R[ROLLBACK<br/>al slot bueno]:::fail
+ classDef destacado stroke:#FFB000,stroke-width:4px
+ classDef ok stroke:#9EBE43,stroke-width:3px
+ classDef fail stroke:#CD2E26,color:#CD2E26,stroke:#CD2E26
+

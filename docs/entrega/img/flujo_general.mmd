@@ -1,0 +1,15 @@
+﻿%%{init: {"theme":"base", "themeVariables":{"primaryColor":"#F7F7F7","primaryBorderColor":"#225082","primaryTextColor":"#424242","lineColor":"#225082","tertiaryColor":"#FFFFFF","fontFamily":"Helvetica, Arial, sans-serif","fontSize":"20px"},"flowchart":{"curve":"basis","nodeSpacing":60,"rankSpacing":90}}}%%
+flowchart LR
+ A[ESP32-S3<br/>CSI 2.4 GHz + MLP<br/>529 parametros en chip]:::destacado --> B[MQTT QoS 0<br/>foto retain=false] --> C[Broker Mosquitto<br/>VPS] --> D[Ingesta WSL<br/>SQLite WAL, escritor unico] --> E[Gemma 4 describe<br/>clef-flash decide] --> F[Dashboard FastAPI<br/>:8100] --> G[Tunel SSH<br/>panel con login]
+ subgraph S["Servidor local - local-only"]
+ D
+ E
+ F
+ H[(SQLite)]
+ D --> H
+ end
+ classDef destacado stroke:#FFB000,stroke-width:4px
+ classDef ok stroke:#9EBE43,stroke-width:3px
+ classDef fail stroke:#CD2E26,color:#CD2E26,stroke:#CD2E26
+
+
