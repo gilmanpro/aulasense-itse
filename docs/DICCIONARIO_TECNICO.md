@@ -21,7 +21,7 @@ Punto de acceso de configuración que levanta la placa cuando fallan 3 ciclos de
 
 ### Clef / clef-flash
 
-Modelo de decisión de Cloudflare vía OpenRouter. **Decide** el aula sin generar texto libre: `choice` sobre 6 categorías, `noul_cubre`, `noul_calidad` y `score_actividad`. Una sola llamada por imagen, sobre el texto de la descripción de Gemma: sin reenvío de la foto y sin escalada a otro modelo.
+Modelo de decisión de Cloudflare vía OpenRouter. **Decide** el aula sin generar texto libre: `choice` sobre 6 categorías, `noul_cubre`, `noul_calidad` y `score_actividad`. Una sola llamada por imagen que lleva **el texto de la descripción de Gemma y la imagen QVGA adjunta**; sin escalada a un segundo modelo.
 
 ### Conexión Wi-Fi del nodo (flujo STA)
 
@@ -37,7 +37,7 @@ Panel en :8100 (VM-local) publicado por túnel. FastAPI + uvicorn, WebSocket /ws
 
 ### Decisión de aula (taxonomía de 6)
 
-SIN_PERSONAS_VISIBLES, PERSONAS_SENTADAS, CIRCULACION, PRESENTACION_AL_FRENTE, AGLOMERACION_OTRA, IMAGEN_DEGRADADA. Cobertura menor que 0.7 muestra el badge REVISION_HUMANA; un JPEG ilegible se marca localmente sin gastar llamada.
+SIN_PERSONAS_VISIBLES, PERSONAS_SENTADAS, CIRCULACION, PRESENTACION_AL_FRENTE, AGLOMERACION_OTRA, IMAGEN_DEGRADADA. Cobertura menor que 0.50 muestra el badge REVISION_HUMANA; un JPEG ilegible se marca localmente sin gastar llamada.
 
 ### ESP-IDF v5.5.6 + FreeRTOS
 
@@ -93,7 +93,7 @@ Dos ranuras de app de 0x1E0000 bytes cada una; la build nueva se escribe en la i
 
 ### Paso 0 y guardarraíles de coste
 
-Antes de cualquier lote, 1 llamada de prueba con usage medido; siempre rate limits (120/día, 20/h), dedupe por SHA-256 del JPEG, backoff exponencial ante 429 e interrumpibilidad. Visión y decisión comparten la misma clave de OpenRouter, así que sus cuotas son comunes: los contadores 120/día y 20/h se consumen entre ambas.
+Antes de cualquier lote, 1 llamada de prueba con usage medido; siempre rate limits (120/día, 20/h), dedupe por SHA-256 del JPEG, backoff exponencial ante 429 e interrumpibilidad. Visión y decisión comparten la misma clave de OpenRouter: los contadores son independientes en BD (`vision_uso` y `clef_uso`), pero la cuota del proveedor es compartida, así que la suma puede superar el tope real; se vigila en `/api/salud`.
 
 ### Ping al gateway y modos de tráfico
 

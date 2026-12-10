@@ -398,10 +398,10 @@ def test_clave_env_tiene_precedencia_y_no_se_imprime(tmp_path, monkeypatch):
 def test_clave_env_raiz_gana_sobre_claves_env(tmp_path, monkeypatch):
     """El .env de la raiz (canonico, F26) gana al claves/.env retrocompatible.
 
-    Este caso sustituye al antiguo test de resolucion por archivo auth.json
-    (esa fuente desaparecio en la enmienda Gemma 4): misma cobertura sobre la
-    cadena real env -> .env raiz -> claves/.env, ahora probando el eslabon
-    intermedio.
+    Este caso cubre el eslabon intermedio de la cadena real de la clave
+    OPENROUTER_API_KEY (env -> .env raiz -> claves/.env): el archivo JSON de
+    credenciales de la fuente anterior se elimino en la enmienda Gemma 4, asi
+    que la key sale exclusivamente de esa cadena.
     """
     claves_env = tmp_path / "claves" / ".env"
     claves_env.parent.mkdir(parents=True, exist_ok=True)

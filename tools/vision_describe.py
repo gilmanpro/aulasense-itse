@@ -1,12 +1,12 @@
 """CLI del worker de descripcion IA de imagenes de AulaSense (SPEC §7.3, F25-d2).
 
 Wrapper fino de ``server/vision/cliente.py``. Todas las reglas (rate limits
-persistentes, dedupe por hash, backoff, presupuesto, interruptibilidad y
-cumplimiento ToS) viven en la libreria.
+persistentes, dedupe por hash, backoff, presupuesto e interruptibilidad)
+viven en la libreria.
 
 Uso
 ---
-Modo B (DEFAULT, agente-mediado; admite key del Token Plan ``sk-sp-``)::
+Modo B (DEFAULT, agente-mediado)::
 
     # A) pasada directa lanzada por un agente interactivo:
     server\\.venv\\Scripts\\python.exe tools\\vision_describe.py --once --limit 30
@@ -17,7 +17,7 @@ Modo B (DEFAULT, agente-mediado; admite key del Token Plan ``sk-sp-``)::
     #    ... el agente escribe .tmp\\vision_resultados.json ...
     server\\.venv\\Scripts\\python.exe tools\\vision_describe.py vision_apply .tmp\\vision_resultados.json
 
-Modo A (daemon; SOLO key pay-as-you-go ``sk-*``)::
+Modo A (daemon)::
 
     server\\.venv\\Scripts\\python.exe tools\\vision_describe.py --loop
 
@@ -25,12 +25,14 @@ Parada limpia (bandera en ``.tmp/vision_stop.flag``)::
 
     server\\.venv\\Scripts\\python.exe tools\\vision_describe.py --stop
 
-Codigos de salida: 0 OK/idle/tope (parada honesta) | 2 uso/config (incluye el
-rechazo ToS de ``sk-sp-`` en modo A) | 3 DB inexistente o sin migrar.
+Codigos de salida: 0 OK/idle/tope (parada honesta) | 2 uso/config | 3 DB
+inexistente o sin migrar.
 
-Secretos: la key se resuelve por codigo (env ``DASHSCOPE_API_KEY`` ->
-``claves/.env`` -> auth.json del Token Plan) y NUNCA se imprime; solo se publica
-su tipo/origen/longitud.
+Secretos: la clave ``OPENROUTER_API_KEY`` se resuelve por codigo (env ->
+``.env`` de la raiz -> ``claves/.env``) y NUNCA se imprime; solo se publica
+su tipo/origen/longitud. Sin clave, el worker queda en idle honesto (regla 13).
+Modelo: ``google/gemma-4-26b-a4b-it`` (override ``AULASENSE_VISION_MODELO``).
+No hay guarda de ToS.
 """
 
 from __future__ import annotations
@@ -59,8 +61,10 @@ def _parser() -> argparse.ArgumentParser:
         prog="vision_describe.py",
         description=(
             "Worker de descripcion IA de imagenes de AulaSense (SPEC 7.3). "
-            "Modo B = agente-mediado (default, admite la key del Token Plan); "
-            "modo A = daemon SOLO con key pay-as-you-go sk-*."
+            "Modo B = agente-mediado (default); modo A = daemon. "
+            "Clave OPENROUTER_API_KEY (env -> .env raiz -> claves/.env); "
+            "modelo google/gemma-4-26b-a4b-it (override AULASENSE_VISION_MODELO). "
+            "Sin clave: idle honesto; sin guarda de ToS."
         ),
         epilog=(
             "Ejemplos:\n"
@@ -96,7 +100,7 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--loop",
         action="store_true",
-        help="modo A daemon; SOLO arranca con key pay-as-you-go sk-* (ToS Token Plan)",
+        help="modo A daemon; sin clave OPENROUTER_API_KEY queda en idle honesto",
     )
     ap.add_argument(
         "--stop",
@@ -181,8 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     cfg = _config(args)
-    # ``--loop`` ES el modo A (daemon): la guarda ToS de sk-sp- debe aplicarse
-    # aunque AULASENSE_VISION_MODO diga otra cosa; un --modo explicito manda.
+    # ``--loop`` ES el modo A (daemon): el modo A debe imponerse aunque
+    # AULASENSE_VISION_MODO diga otra cosa; un --modo explicito manda.
     if args.loop and args.modo is None:
         cfg = dataclasses.replace(cfg, modo="A")
 

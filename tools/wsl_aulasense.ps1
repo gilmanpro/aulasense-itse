@@ -325,7 +325,7 @@ switch ($Accion) {
         $ip = Get-WslIp
         Write-Host ("  WSL_IP       : {0}" -f $ip) -ForegroundColor Gray
         if ($u.Aviso) { Write-Host ("  " + $u.Aviso) -ForegroundColor Yellow }
-        Write-Host "  Nota: aulasense-vision disabled por defecto (modo A exige sk-* pay-as-you-go; con sk-sp- ToS rechaza; usar modo B: tools/vision_describe.py --once)." -ForegroundColor Yellow
+        Write-Host "  Nota: aulasense-vision disabled por defecto; la vision usa OPENROUTER_API_KEY (google/gemma-4-26b-a4b-it). Sin clave el worker queda en idle honesto. El modo A/B es solo la etiqueta operativa de vision_uso.modo (pasada manual: tools/vision_describe.py --once)." -ForegroundColor Yellow
         exit 0
     }
     "url" {
@@ -346,7 +346,7 @@ switch ($Accion) {
             $estado = Get-Activo $u
             Write-Host ("  {0,-32} {1}" -f $u, $estado)
             # Solo ingesta+dashboard son obligatoriamente active aqui; vision queda
-            # inactive por diseño (ToS, modo B) y NO cuenta como fallo.
+            # inactive por diseño (modo B, pasada manual) y NO cuenta como fallo.
             if ($u -ne $Units[2] -and $estado -ne "active") { $fallidas += $u }
         }
         $u = Show-Url

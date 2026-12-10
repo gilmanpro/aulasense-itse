@@ -55,7 +55,7 @@ def credenciales_tmp(tmp_path, monkeypatch):
     ruta.write_text(
         "AULASENSE_ADMIN_USER=admin\n"
         f"AULASENSE_ADMIN_PASSWORD={password}\n"
-        "DASHSCOPE_API_KEY=\n",
+        "OPENROUTER_API_KEY=\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("AULASENSE_CLAVES_ENV", str(ruta))

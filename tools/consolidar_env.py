@@ -3,7 +3,7 @@
 
   (legado) sin flags : escribe `claves/.env.master` (referencia histórica F25).
   --unificar        : F26 (SPEC §16.8 / D-F26-6) — construye el **.env ÚNICO de la raiz**
-                      con las 11 secciones ordenadas a partir de las fuentes
+                      con las 12 secciones ordenadas a partir de las fuentes
                       (.env raiz actual, claves/.env, claves/.env-wsl-nuevo y, como 4ª
                       fuente histórica solo-valores-ya-consolidados, claves/.env.master).
 
@@ -72,9 +72,16 @@ DESC = {
     "AULASENSE_VISION_MODELO": "Modelo de vision (OpenRouter: google/gemma-4-26b-a4b-it)",
     "AULASENSE_VISION_ORDEN": "Orden de reclutamiento de las pasadas (asc/desc)",
     "AULASENSE_VISION_STALE_MIN": "Minutos antes de liberar un claim 'procesando' stale (30)",
+    "AULASENSE_VISION_FPM": "Cadencia del worker de vision en fotos/min (2; 0 = sin cadencia)",
     "AULASENSE_IMG_RETENCION_DIAS": "Dias de retencion de fotos antes de purga (30; la fila se conserva, dataset intacto)",
+    "AULASENSE_CLEF_UNICA": "Decision de aula en UNA sola llamada clef-flash CON la imagen (1 = activo)",
+    "AULASENSE_CLEF_STALE_MIN": "Minutos antes de liberar un claim 'procesando' stale del worker Clef (30)",
+    "AULASENSE_CLEF_TIMEOUT_S": "Timeout HTTP de la Decisions API en segundos (30)",
+    "AULASENSE_CLEF_STOP_FILE": "Bandera centinela de parada del worker Clef (vacio = .tmp/clef_stop.flag)",
+    "AULASENSE_BUSCAR_EXPANDIR": "Expansion semantica opt-in de la busqueda de la galeria (vacio = busqueda literal)",
     "AULASENSE_UPLOAD_PORT": "Puerto del receptor HTTP N2 (8001)",
     "DEVICE_LABEL": "Etiqueta legible del nodo (aparece en eventos/dashboard; NO es secreto)",
+    "AULASENSE_NODE_IP": "IP/host del nodo para tools/config_mqtt.py (vacio = 127.0.0.1)",
     "MQTT_INGESTA_USER": "Usuario MQTT con el que la INGESTA se suscribe (rol servidor)",
     "MQTT_SCHEME": "Esquema de conexion del broker (tcp plano; tls pendiente de decision del dueno)",
     "OPENMETEO_LAT": "Latitud para la fuente clima Open-Meteo (gratis, sin key)",
@@ -83,6 +90,24 @@ DESC = {
     "AULASENSE_PROVISION_AP_PASS": "Pass WPA2 canonica del AP de provisioning (orden del dueno; >=8; solo aqui + sdkconfig.defaults.local/NVS)",
     "AULASENSE_OTA_MANIFEST_URL": "URL publica del manifiesto OTA (tunel pub-aulasense-ota; firmware app_ota la lee via sdkconfig)",
     "AULASENSE_OTA_CHECK_MIN": "Minutos entre chequeos periodicos de OTA (0 = solo por comando MQTT)",
+    "AULASENSE_WA_ACTIVADO": "Interruptor maestro de alertas WhatsApp (vacio/n = apagado; y = worker activo)",
+    "AULASENSE_WA_UMBRAL_PELIGRO": "Umbral de P(peligro) de la misma llamada clef-flash (0.60)",
+    "AULASENSE_WA_DESTINO": "Numero destino E.164 (semilla; el override del puente manda). NO commitear un numero real",
+    "AULASENSE_WA_COOLDOWN_S": "Cooldown por dispositivo en segundos (300)",
+    "AULASENSE_WA_LOOKBACK_MIN": "Solo se evaluan decisiones mas recientes que estos minutos (60)",
+    "AULASENSE_WA_MAX_INTENTOS": "Maximo de intentos de envio por alerta (3)",
+    "AULASENSE_WA_REINTENTO_S": "Espera base entre reintentos en segundos (30)",
+    "AULASENSE_WA_MAX_HORA": "Tope de alertas por hora (6)",
+    "AULASENSE_WA_HOST": "Host de bind del puente Node (127.0.0.1; solo loopback)",
+    "AULASENSE_WA_PUERTO": "Puerto del puente Node (8105)",
+    "AULASENSE_WA_URL": "URL completa del puente (vacio = http://127.0.0.1:8105)",
+    "AULASENSE_WA_TOKEN": "Token compartido dashboard<->puente (secrets.token_hex(16); vacio = puente desactivado)",
+    "AULASENSE_WA_AUTH_DIR": "Directorio de la sesion de Baileys (FUERA del repo; 700/600)",
+    "AULASENSE_WA_CONFIG_JSON": "Ruta del JSON de override del destino (FUERA del repo; 600)",
+    "AULASENSE_WA_NODE_BIN": "Binario node absoluto de la distro (~/node/bin/node; NUNCA el de Windows)",
+    "AULASENSE_WA_STOP_FILE": "Bandera centinela de parada del worker de alertas (vacio = .tmp/wa_stop.flag)",
+    "AULASENSE_HEAP_INT_VERDE_KB": "Verde del check heap_interno de /api/salud: heap INTERNO libre en KB (default 95 = umbral vivo del gate F26; app.py:255)",
+    "AULASENSE_HEAP_BLOQUE_VERDE_KB": "Verde del check heap_interno: largest block INTERNO libre en KB (default 24 = umbral vivo del gate F26; app.py:256)",
 }
 
 # ---------------------------------------------------------------------------
@@ -120,17 +145,22 @@ SECCIONES: list[tuple[str, list[tuple[str, str | None]]]] = [
         ("AULASENSE_VISION_MAX_DIA", "120"), ("AULASENSE_VISION_MAX_HORA", "20"),
         ("AULASENSE_VISION_MODELO", "google/gemma-4-26b-a4b-it"), ("AULASENSE_VISION_MODO", "B"),
         ("AULASENSE_VISION_ORDEN", "asc"), ("AULASENSE_VISION_STALE_MIN", "30"),
+        ("AULASENSE_VISION_FPM", "2"),
     ]),
     ("CLEF — decisiones OpenRouter (una llamada con imagen; F27-k3)", [
         ("AULASENSE_CLEF_MAX_DIA", "120"), ("AULASENSE_CLEF_MAX_HORA", "20"),
         ("AULASENSE_CLEF_MODELO_FLASH", "cloudflare/clef-flash"),
         ("AULASENSE_CLEF_NOUL_CUBRE_MIN", "0.50"),
         ("AULASENSE_CLEF_DEGRADADA_MIN", "0.70"),
+        ("AULASENSE_CLEF_UNICA", "1"), ("AULASENSE_CLEF_STALE_MIN", "30"),
+        ("AULASENSE_CLEF_TIMEOUT_S", "30"), ("AULASENSE_CLEF_STOP_FILE", ""),
+        ("AULASENSE_BUSCAR_EXPANDIR", ""),
     ]),
     ("MONITOREO — umbrales salud del sistema (SPEC 16.7) + clima C6", [
         ("AULASENSE_SALUD_TELEMETRIA_MAX_MIN", "5"), ("AULASENSE_SALUD_STALE_CRIT_MIN", "10"),
         ("AULASENSE_SALUD_DISCO_WARN_PCT", "85"), ("AULASENSE_SALUD_RSSI_WARN_DBM", "-80"),
         ("AULASENSE_SALUD_HEAP_WARN_KB", "120"),
+        ("AULASENSE_HEAP_INT_VERDE_KB", "95"), ("AULASENSE_HEAP_BLOQUE_VERDE_KB", "24"),
         ("OPENMETEO_LAT", None), ("OPENMETEO_LON", None),
     ]),
     ("WSL — runtime primario debian-aulasense + seams opcionales (vacio=defectos)", [
@@ -145,10 +175,29 @@ SECCIONES: list[tuple[str, list[tuple[str, str | None]]]] = [
     ("REMOTO — URLs publicas y referencias (SIN password del VPS: la gestiona wsl-port)", [
         ("DASHBOARD_URL_PUBLIC", None), ("DASHBOARD_URL_LAN_WSL", None),
         ("DASHBOARD_URL_LAN_WIN", None), ("NODO_DIRECT_HTTP", None),
+        ("AULASENSE_NODE_IP", None),
         ("PROVISION_PORTAL", "http://192.168.4.1/cfg"),
         ("AULASENSE_OTA_MANIFEST_URL", ""), ("AULASENSE_OTA_CHECK_MIN", "0"),
         ("VPS_SSH_HOST", None), ("VPS_SSH_PORT", None), ("VPS_SSH_USER", None),
         ("REMOTE_WIFI_SSID", None), ("REMOTE_WIFI_PASS", None),
+    ]),
+    ("WHATSAPP — alertas ante peligro de clef-flash (F28; SPEC 17: excepcion local-only del duenio)", [
+        ("AULASENSE_WA_ACTIVADO", ""),
+        ("AULASENSE_WA_UMBRAL_PELIGRO", "0.60"),
+        ("AULASENSE_WA_DESTINO", None),
+        ("AULASENSE_WA_COOLDOWN_S", "300"),
+        ("AULASENSE_WA_LOOKBACK_MIN", "60"),
+        ("AULASENSE_WA_MAX_INTENTOS", "3"),
+        ("AULASENSE_WA_REINTENTO_S", "30"),
+        ("AULASENSE_WA_MAX_HORA", "6"),
+        ("AULASENSE_WA_HOST", "127.0.0.1"),
+        ("AULASENSE_WA_PUERTO", "8105"),
+        ("AULASENSE_WA_URL", None),
+        ("AULASENSE_WA_TOKEN", None),
+        ("AULASENSE_WA_AUTH_DIR", None),
+        ("AULASENSE_WA_CONFIG_JSON", None),
+        ("AULASENSE_WA_NODE_BIN", "/home/aulasense/node/bin/node"),
+        ("AULASENSE_WA_STOP_FILE", None),
     ]),
 ]
 
@@ -211,7 +260,7 @@ def migrar() -> tuple[dict[str, str], dict[str, str], list[str]]:
 
 
 def construir_unico(valores: dict[str, str]) -> tuple[str, list[str], list[str]]:
-    """Texto del .env UNICO con las 11 secciones. Devuelve (texto, nombres_migrados, nombres_por_literal)."""
+    """Texto del .env UNICO con las 12 secciones. Devuelve (texto, nombres_migrados, nombres_por_literal)."""
     esqueleto = {n for _, nombres in SECCIONES for n, _ in nombres}
     lineas = [
         "# =====================================================================",
@@ -377,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
                     "canonico (F26, SPEC 16.8). Nunca imprime valores: solo nombres y conteos."
     )
     ap.add_argument("--unificar", action="store_true",
-                    help="construye el .env UNICO de la raiz con las 11 secciones de SPEC 16.8")
+                    help="construye el .env UNICO de la raiz con las 12 secciones de SPEC 16.8")
     ap.add_argument("--dry-run", action="store_true", help="no escribe nada (solo reporte)")
     ap.add_argument("--archivar", action="store_true",
                     help="con --unificar: tras verificar, archiva claves/.env y .env-wsl-nuevo "

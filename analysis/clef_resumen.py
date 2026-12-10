@@ -178,8 +178,8 @@ def construir_resumen(wsl: dict) -> dict:
                                   "tokens_out": int(wsl["vision_uso_total"][2])},
             "nota": ("clef_uso audita solo el paso final de cada fila: la pata flash de las "
                      "escaladas (~24+4 filas x ~700 tok) NO se suma => subestimacion ~5-10 % "
-                     "(coste real ~= 1.05-1.10x el registrado). Vision factura en Credits del "
-                     "Token Plan (sin USD por llamada). Cero promesas de coste sin medir "
+                     "(coste real ~= 1.05-1.10x el registrado). Vision factura en "
+                     "OpenRouter (facturación por uso). Cero promesas de coste sin medir "
                      "(regla 16/E10)."),
         },
         "limitaciones": ("no existe GT de etiquetas de escena: se reporta distribucion y "

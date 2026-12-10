@@ -189,7 +189,7 @@ visión modo B **cerrada** 34 hechas/20 error irreparables/1 omitido, Fix S desp
 caveat LAN); **F5a** ejecutado (pipeline + `run_analisis.ps1`, flag ts_ms cerrado); **F4**: sesiones
 S1–S3B publicadas — `consolidado.csv` **regenerado F26-h3: 1.198 filas 100 % `origen=real`** en 4 días
 (reemplaza las 462 iniciales; regla ts explícita que filtró la fila absurda id 56 documentada, BD sin
-editar; S2B/S3B con **GT fotográfico=0** → aportan estabilidad, no recall). **Gates F25**: suite 299/299 (suite actual post-F26: **407 passed + 1 skipped** en ambos runtimes — evidencia `.tmp/estado-ejecutor-a3.md`, 2026-11-17) +
+editar; S2B/S3B con **GT fotográfico=0** → aportan estabilidad, no recall). **Gates F25**: suite 299/299 (suite actual: **635 passed / 7 skipped** — `pytest server/tests analysis/tests`, ambos runtimes, medido 2026-12-10 tras el refactor) +
 coverage 86 % ≥ 78 % + auditoría externa a doble ciego 2026-11-15 **sin críticos**
 (`.tmp/informe_consens_20261115.md`; los drifts documentales allí flaggeados se corrigieron en estos
 docs). **F26 ejecutada (plan v26), estado en placa 2026-11-17:** OTA real por MQTT **demostrada E2E dos

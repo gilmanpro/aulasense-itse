@@ -30,7 +30,9 @@ ventana, se escribe ``.tmp/s2_runner_falta_logon.md`` (la entrada Run solo
 corre al logon).
 
 PROHIBIDO por diseno: este script NO importa ni llama ningun modelo de IA ni
-usa claves sk-sp-/credits — solo HTTP local al dashboard y ficheros del repo.
+usa claves de API de terceros (la vision del dashboard usa OPENROUTER_API_KEY,
+facturacion por uso, sin claves de plan) — solo HTTP local al dashboard y
+ficheros del repo.
 
 Modo prueba: variable de entorno ``AULASENSE_TEST=1`` fuerza ventana simulada
 de 3 min hacia ``dataset/sesion_test/`` (NO toca sesion_2/3), hace QC real

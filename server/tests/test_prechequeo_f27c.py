@@ -106,8 +106,8 @@ def _respuestas_clef(choice="PERSONAS_SENTADAS", confidence=0.91, cubre=0.95,
 @pytest.fixture(autouse=True)
 def _entorno(tmp_path, monkeypatch):
     """Key OpenRouter en env + decisión única activa + aislamiento .env."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", CLAVE_OR)
-    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.delenv("AULASENSE_ENV_RAIZ", raising=False)
     monkeypatch.delenv("AULASENSE_CLAVES_ENV", raising=False)
     monkeypatch.delenv("AULASENSE_CLEF_UNICA", raising=False)

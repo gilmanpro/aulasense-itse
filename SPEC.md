@@ -1094,7 +1094,7 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   400/401/402/413/429/5xx; state de texto truncado a ~2.000 tokens por Workers AI (descripciones
   QVGA caben de sobra; documentado).
 - **Dashboard:** tarjeta "decisión de aula" por imagen (etiqueta+confianza+actividad+badge
-  REVISIÓN_HUMANA si cubre<0.7) y agregado por sesión; **búsqueda por texto existente INTACTA**.
+  REVISIÓN_HUMANA si cubre<0.50, constante `CUBRE_REVISION` en `clef.py`) y agregado por sesión; **búsqueda por texto existente INTACTA**.
 
 ### 16.7 Monitoreo "salud del sistema" (D-F26-8 — fases F26-a1/a2/b; informe B §5)
 
@@ -1147,6 +1147,8 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   #               UMBRAL_ESCALADO=0.6 (legado: ya no hay cascada)
   # MONITOREO     AULASENSE_SALUD_TELEMETRIA_MAX_MIN=5/STALE_CRIT_MIN=10/DISCO_WARN_PCT=85/
   #               RSSI_WARN_DBM=-80/HEAP_WARN_KB=120 · OPENMETEO_LAT/LON (fuente clima C6, gratis)
+  # WHATSAPP     AULASENSE_WA_ACTIVADO=y|n (default n, F28 opt-in) · WA_UMBRAL_PELIGRO/WA_COOLDOWN_S/
+  #               WA_TOPE_HORA · WHATSAPP_NUM_DOCENTE (puente Baileys en debian-aulasense)
   # WSL           AULASENSE_DB/DATOS_DIR/HOST/PORT/ORIGINS_EXTRA/INTERNAL_HOSTS/COOKIE_SECURE/
   #               AUTH_HASH · seams opcionales (AULASENSE_CLAVES_ENV/ENV_RAIZ/… vacío=defectos)
   # REMOTO        DASHBOARD_URL_PUBLIC=http://167.114.169.134:10062 ·
@@ -1161,8 +1163,8 @@ Windows 11 (host)                          WSL2 VM (NAT, compartida por 8 distro
   primera fuente + anotación; backup de fuentes → `claves/*.bak-f26` (gitignored) ANTES de reescribir;
   verificación por NOMBRES/conteos. `OPENROUTER_API_KEY`: si no está en las fuentes, el ejecutor la
   recibe del orquestador por canal local y la escribe SOLO aquí.
-- **Loaders unificados (se elimina la prioridad `claves/`):** `cliente.py:359-368` (valor_env),
-  `auth.py:187,535`, ingesta (`ingesta_mqtt.py:273-294`), `app.py:82-83`, `gen_firmware_config.py`,
+- **Loaders unificados (se elimina la prioridad `claves/`):** `cliente.py:352` (valor_env),
+  `auth.py:187,535`, ingesta (`ingesta_mqtt.py:273-294`), `app.py:99-100`, `gen_firmware_config.py`,
   `reset_admin.py` (escribe raíz), `config_mqtt.py`. systemd `EnvironmentFile` → `.env` raíz
   (recordar: EnvironmentFile pisa Environment=). **rsync a WSL con `--exclude '.env'`** + `chmod 600`
   (se elimina el workaround sed de README_wsl.md:74-79). `.env.example` regenerado con este layout y
