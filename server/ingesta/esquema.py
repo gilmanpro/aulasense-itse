@@ -1210,6 +1210,71 @@ CREATE TABLE IF NOT EXISTS estado_sistema (
 """
 
 
+# ============================================================================
+# F28 (2026-12-06): alertas de WhatsApp ante peligro (SPEC §17.3).
+# 100 % ADITIVO. Writer unico = el worker de alertas (D-F28-6): el dashboard
+# solo lee. Ninguna de estas estructuras toca el firmware ni el contrato MQTT.
+# ============================================================================
+
+# ``decision_peligro`` = probabilidad 0..1 de PELIGRO de la MISMA llamada a
+# clef-flash (§17.1; coste $0 extra). NULLABLE a proposito: la BD viva tiene
+# cientos de filas ya decididas y un NOT NULL sin DEFAULT haria fallar el
+# ALTER TABLE (leccion F26). NULL NUNCA se lee como "sin peligro" ni como
+# "con peligro": el fail-closed vive en el consumidor (§17.2, condicion 2).
+COLUMNAS_F28_IMAGENES: tuple[tuple[str, str], ...] = (
+    ("decision_peligro", "decision_peligro REAL"),
+)
+
+# Historial de alertas. UNIQUE(imagen_id) = dedupe PERMANENTE: una imagen se
+# evalua UNA sola vez aunque el worker se reinicie o haya dos instancias
+# (R-F28-10/11). ``destino_mask`` guarda SOLO los 4 ultimos digitos (D-F28-5):
+# el numero completo JAMAS se escribe en la BD, en un log ni en un doc.
+# ``enviado_ms`` + indice (device_id, enviado_ms) = fuente del cooldown por
+# dispositivo (D-F28-8). Estados: pendiente (creada, sin enviar), enviada
+# (WhatsApp confirmo), error (reintentable bajo tope de intentos), omitida
+# (descartada con motivo) y cooldown (frenada; se reintenta despues).
+_DDL_F28_ALERTAS = """
+CREATE TABLE IF NOT EXISTS alertas_whatsapp (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms INTEGER NOT NULL,
+  device_id TEXT NOT NULL,
+  imagen_id INTEGER NOT NULL REFERENCES imagenes(id),
+  imagen_ts_ms INTEGER,
+  estado TEXT NOT NULL DEFAULT 'pendiente'
+    CHECK(estado IN ('pendiente','enviada','error','omitida','cooldown')),
+  intentos INTEGER NOT NULL DEFAULT 0,
+  enviado_ms INTEGER,
+  peligro REAL,
+  umbral REAL,
+  etiqueta TEXT,
+  mensaje_id TEXT,
+  motivo TEXT,
+  destino_mask TEXT,
+  detalle TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alertas_imagen ON alertas_whatsapp(imagen_id);
+CREATE INDEX IF NOT EXISTS idx_alertas_ts ON alertas_whatsapp(ts_ms);
+CREATE INDEX IF NOT EXISTS idx_alertas_estado ON alertas_whatsapp(estado);
+CREATE INDEX IF NOT EXISTS idx_alertas_dev_env ON alertas_whatsapp(device_id, enviado_ms);
+"""
+
+# Estado del worker de alertas: FILA UNICA id=1 (molde de ``estado_sistema``).
+# ``activado_ts_ms`` es el SUELO DURO de las alertas: se sella con ``ahora_ms()``
+# la PRIMERA vez que el worker corre con ``AULASENSE_WA_ACTIVADO=y`` y no se
+# mueve nunca mas -> cero alertas retroactivas sobre las imagenes ya decididas
+# (D-F28-9; §17.2 condicion 6).
+_DDL_F28_ALERTAS_ESTADO = """
+CREATE TABLE IF NOT EXISTS alertas_whatsapp_estado (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  ts_ms INTEGER NOT NULL,
+  activado_ts_ms INTEGER,
+  ultima_pasada_ms INTEGER,
+  alertas_enviadas INTEGER NOT NULL DEFAULT 0,
+  detalle TEXT
+);
+"""
+
+
 def migrar_esquema_f26(conn: sqlite3.Connection) -> dict[str, Any]:
     """Aplica el esquema F26 de SPEC §16.5 (idempotente, doble pasada OK).
 
@@ -1287,5 +1352,33 @@ def migrar_esquema_f26(conn: sqlite3.Connection) -> dict[str, Any]:
                 continue
             conn.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
             resumen["columnas_nuevas"].append(nombre)
+
+    # =====================================================================
+    # F28 (2026-12-06): alertas de WhatsApp ante peligro (SPEC §17.3).
+    # Aditivo e idempotente, mismo patron que F26/F27:
+    # - decision_peligro en ``imagenes`` (NULLABLE: las filas vivas quedan NULL
+    #   y el consumidor las trata como fail-closed, §17.2);
+    # - alertas_whatsapp + alertas_whatsapp_estado: writer unico = worker de
+    #   alertas (D-F28-6), el dashboard solo lee.
+    # NO se toca PRAGMA user_version: el sello 26 es del respaldo del dashboard
+    # (app.py:363) y esta migracion no lo mueve. Doble pasada = no-op.
+    # =====================================================================
+    columnas_f28 = columnas_tabla(conn, "imagenes")
+    if columnas_f28 is None:
+        LOG.warning("migracion F28: tabla imagenes inexistente; se omite")
+    else:
+        for nombre, ddl in COLUMNAS_F28_IMAGENES:
+            if nombre in columnas_f28:
+                continue
+            conn.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+            resumen["columnas_nuevas"].append(nombre)
+
+    for tabla, ddl in (
+        ("alertas_whatsapp", _DDL_F28_ALERTAS),
+        ("alertas_whatsapp_estado", _DDL_F28_ALERTAS_ESTADO),
+    ):
+        if columnas_tabla(conn, tabla) is None:
+            conn.executescript(ddl)
+            resumen["tablas_nuevas"].append(tabla)
 
     return resumen

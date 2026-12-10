@@ -25,9 +25,10 @@ ingesta), dashboard interno `:8100` → túnel `pub-aulasense-8100` → público
 6. [Cámara, gate y heap: qué umbral es cuál](#6-cámara-gate-y-heap-qué-umbral-es-cuál)
 7. [Mejoras post-entrega](#7-mejoras-post-entrega)
 8. [Limitaciones honestas](#8-limitaciones-honestas)
-9. [Lista "nunca"](#9-lista-nunca)
-10. [Anexo A — duraciones medidas](#anexo-a--duraciones-medidas)
-11. [Anexo B — dónde vive cada credencial](#anexo-b--dónde-vive-cada-credencial)
+9. [Alertas por WhatsApp (F28)](#9-alertas-por-whatsapp-f28)
+10. [Lista "nunca"](#10-lista-nunca)
+11. [Anexo A — duraciones medidas](#anexo-a--duraciones-medidas)
+12. [Anexo B — dónde vive cada credencial](#anexo-b--dónde-vive-cada-credencial)
 
 ---
 
@@ -344,7 +345,100 @@ Orden recomendado (cada una con su riesgo acotado):
 
 ---
 
-## 9. Lista "nunca"
+## 9. Alertas por WhatsApp (F28)
+
+Funcion **WSL-only**: puente Node/Baileys (`aulasense-whatsapp.service`, bind
+`127.0.0.1:8105`) + worker Python (`aulasense-alertas.service`). Opt-in: con
+`AULASENSE_WA_ACTIVADO=n` (default) NO se envia NADA. Al activarla, la foto de evidencia de
+un evento **sale del perimetro local** hacia WhatsApp/Meta y el movil del docente (excepcion
+de privacidad D-F28-10, AGENTS.md regla 2): solo ante `peligro >= AULASENSE_WA_UMBRAL_PELIGRO`
+(default 0.60), con cooldown 300 s por dispositivo y tope 6/hora, apagable en caliente
+(SPEC §17.7). Instalacion de Node/deps/units: `server/deploy/README_wsl.md` (seccion F28).
+**Ningun comando de esta seccion exige node/npm/python en Windows: todo va DENTRO de la
+distro** (el envoltorio desde Windows es solo `wsl -d debian-aulasense -- ...`).
+
+### 9.1 Activar la funcion (primera vez)
+
+```bash
+# 1) Units activas y puente escuchando SOLO en loopback:
+wsl -d debian-aulasense -- systemctl is-active aulasense-whatsapp aulasense-alertas
+wsl -d debian-aulasense -- ss -ltn | grep 8105        # esperado: SOLO 127.0.0.1:8105
+
+# 2) Token del puente generado POR CODIGO en el .env de la distro (NUNCA impreso;
+#    re-ejecutar este snippet ROTA el token — regenerar si se sospecha fuga):
+wsl -d debian-aulasense -u aulasense -- sh -c '
+/home/aulasense/venvs/aulasense/bin/python - <<"PY"
+import pathlib, re, secrets
+p = pathlib.Path("/home/aulasense/aulasense/.env")
+t = p.read_text()
+t = re.sub(r"(?m)^AULASENSE_WA_TOKEN=.*$", "AULASENSE_WA_TOKEN=" + secrets.token_hex(16), t)
+p.write_text(t)
+print("AULASENSE_WA_TOKEN escrito (valor NO impreso)")
+PY
+chmod 600 /home/aulasense/aulasense/.env'
+wsl -d debian-aulasense -- systemctl restart aulasense-whatsapp aulasense-alertas
+
+# 3) Activar el interruptor (seccion WHATSAPP del .env de la distro):
+wsl -d debian-aulasense -u aulasense -- \
+  sed -i "s/^AULASENSE_WA_ACTIVADO=.*/AULASENSE_WA_ACTIVADO=y/" /home/aulasense/aulasense/.env
+wsl -d debian-aulasense -- systemctl restart aulasense-alertas
+```
+
+- **Numero destino**: dashboard → pestana **WhatsApp** → campo destino (formato E.164:
+  `+` opcional + 7-15 digitos, primer digito 1-9, sin espacios/guiones; lo valida Python y el
+  puente). El numero real NUNCA se apunta en docs ni commits.
+- **Escanear el QR** (el QR es una credencial, SPEC §17.8.4): dashboard → pestana WhatsApp →
+  «Vincular» (pide OTRA VEZ la password del admin) → el QR se muestra 120 s y expira (se
+  regenera) → escanear con el movil (WhatsApp → Dispositivos vinculados). La via endurecida
+  alternativa por terminal esta en `server/whatsapp/README.md`. Con el check `whatsapp` de
+  `/api/salud` en `verde`, esta conectado.
+- **Alerta de prueba**: panel WhatsApp → «Enviar alerta de prueba» → confirmar que llega al
+  movil; el resultado queda listado en el historial de pruebas del panel.
+- **Verificar el cooldown**: dos decisiones seguidas con `peligro >= umbral` dentro de 300 s
+  producen 1 `enviada` + 1 `cooldown` (historial del panel); el suelo duro
+  (`activado_ts_ms`) garantiza CERO alertas retroactivas sobre decisiones anteriores.
+
+### 9.2 Si la sesion se desvincula
+
+Sintoma: check `whatsapp` en `critico` (estado `desvinculado`) y la unit `aulasense-whatsapp`
+en `failed`: el puente sale con codigo 78 y la unit **NO reinicia en bucle**
+(`RestartPreventExitStatus=78` — reintentar no reconstruye la sesion). Recuperar DENTRO de la
+distro:
+
+```bash
+wsl -d debian-aulasense -u root -- journalctl -u aulasense-whatsapp -n 50 --no-pager   # causa
+wsl -d debian-aulasense -- rm -rf /home/aulasense/aulasense-datos/whatsapp-auth        # BORRA la sesion
+wsl -d debian-aulasense -u root -- systemctl reset-failed aulasense-whatsapp
+wsl -d debian-aulasense -u root -- systemctl start aulasense-whatsapp
+```
+
+y volver a escanear el QR (§9.1). (Desvincular desde el panel ya borra el store: este es el
+camino manual cuando WhatsApp desvincula desde el movil o la sesion caduca.)
+
+### 9.3 Rotar el numero destino
+
+- **En caliente** (recomendado): dashboard → pestana WhatsApp → editar destino (valida
+  E.164). Queda como override del puente en `~/aulasense-datos/whatsapp-config.json` (600) y
+  gana sobre la semilla del `.env` (SPEC §17.4).
+- **Volver a la semilla**: panel → borrar destino (`DELETE /config/destino` del puente); el
+  puente vuelve a leer `AULASENSE_WA_DESTINO` del `.env`. Cambiar la semilla: editar el `.env`
+  de la distro y `wsl -d debian-aulasense -- systemctl restart aulasense-whatsapp`.
+- El numero completo NUNCA en logs ni docs: el dashboard y el puente solo exponen
+  `destino_mask` (los 4 ultimos digitos).
+
+### 9.4 Estados del check `whatsapp` en `/api/salud` (SPEC §17.9)
+
+El endpoint sigue devolviendo 200 siempre; nunca expone el numero completo ni el token.
+
+| Estado | Significado | Que hacer |
+|---|---|---|
+| `info` | `AULASENSE_WA_ACTIVADO=n` (funcion apagada: esperado) | nada |
+| `sin-dato` | activado pero el puente no responde, o el esquema F28 no esta aplicado | `systemctl is-active` de las 2 units; sincronizar codigo |
+| `warn` | activado, el puente responde pero no esta `conectado` (conectando / sin destino) | esperar la reconexion o fijar el destino en el panel |
+| `critico` | `desvinculado` (requiere re-vincular con QR) | §9.2 |
+| `verde` | activado, conectado y con destino | nada |
+
+## 10. Lista "nunca"
 
 Reglas duras de operacion (violarlas cuesta una UART y horas):
 
@@ -359,6 +453,15 @@ Reglas duras de operacion (violarlas cuesta una UART y horas):
 - **NUNCA `idf.py monitor`** para sondear en remoto/recien energizada: resetea la placa.
 - **NUNCA generar una segunda build fuera de la build unica F26** ni disparar `apply` sin haber
   pasado `check` + verificacion externa de sha.
+- **NUNCA imprimir el token `AULASENSE_WA_TOKEN`, el numero destino ni el contenido de la
+  sesion de Baileys** (F28): ni en logs, docs, ni commits — solo `destino_mask` (los 4 ultimos
+  digitos) es expuesto por dashboard/puente.
+- **NUNCA commitear ni copiar `~/aulasense-datos/whatsapp-auth/`** (F28): es la sesion del
+  movil vinculado, una credencial de facto; vive FUERA del repo (dir 700, ficheros 600,
+  SPEC §17.8.3) y se BORRA al desvincular.
+- **NUNCA usar el `npm`/`node` de Windows dentro de WSL por interop** (F28): dentro de la
+  distro `command -v npm` resuelve a `/mnt/c/...` y "funciona" (trampa R-F28-1); solo el node
+  de la distro `/home/aulasense/node/bin/...` con rutas absolutas.
 
 ---
 
@@ -397,6 +500,9 @@ por orden explicita del dueño, que esta en la §4):
 | Pass SSH del VPS | **App local `wsl-port`** — NO va al `.env` | Fuera del proyecto; rotacion pendiente (§7.3) |
 | `DASHSCOPE_API_KEY` / `OPENROUTER_API_KEY` | `.env` raiz (pegadas por el dueño, canal local) | Proveedor |
 | `AULASENSE_UPLOAD_TOKEN` (receptor LAN) | `.env` raiz | Solo por codigo (`gen_firmware_config.py`) |
+| `AULASENSE_WA_TOKEN` (token dashboard<->puente, F28) | `.env` raiz de la DISTRO (seccion WHATSAPP) | Solo por codigo (`secrets.token_hex(16)`, snippet de `server/deploy/README_wsl.md` seccion F28) |
+| Sesion de Baileys (credenciales del movil vinculado, F28) | `/home/aulasense/aulasense-datos/whatsapp-auth/` — FUERA del repo, dir 700 / ficheros 600 | El propio puente al vincular (QR escaneado por el dueño); se BORRA al desvincular |
+| `AULASENSE_WA_DESTINO` (numero E.164, F28) | Semilla: `.env` raiz de la DISTRO; override en caliente: `~/aulasense-datos/whatsapp-config.json` (600, escrito por el puente) | El dueño (panel WhatsApp del dashboard); NUNCA el modelo ni un agente |
 
 El `.env` paso a ser **UNICO en la raiz**: `claves/` quedo archivado como `*.bak-f26`
 (`tools/consolidar_env.py --unificar`). El loader lee siempre el de raiz.

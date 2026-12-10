@@ -1,0 +1,56 @@
+# AulaSense — worker de alertas WhatsApp (F28; SPEC §17.2/§17.7 · D-F28-6).
+# Consumidor Python que lee decisiones YA confirmadas (decision_peligro de la llamada a
+# clef-flash), aplica el predicado fail-closed de §17.2 (umbral + suelo duro + lookback),
+# cooldown por dispositivo y tope por hora (§17.7), y pide el envio al puente Node
+# (127.0.0.1:8105). Escritor UNICO de alertas_whatsapp y alertas_whatsapp_estado: el
+# dashboard NO escribe la BD canonica (D-F28-6). NO toca eventos/telemetria y de imagenes
+# solo lee (solo lectura, invariante writer unico de la ingesta).
+# Si AULASENSE_WA_ACTIVADO != 'y' el worker NO hace NADA (opt-in, SPEC §17.8.5): sin la
+# funcion el sistema completo funciona igual.
+# Instalacion (root dentro de debian-aulasense): ver server/deploy/README_wsl.md (seccion F28).
+[Unit]
+Description=AulaSense worker de alertas WhatsApp (umbral/cooldown/tope; escritor unico alertas_whatsapp*)
+Documentation=file:///home/aulasense/aulasense/server/deploy/README_wsl.md
+Wants=network-online.target
+# Orden de arranque, NO dependencia (sin Requires/Wants sobre el puente): si el puente
+# tarda o esta caido, el worker reintenta con backoff y fail-closed; una alerta NO se
+# pierde mientras este dentro del lookback (SPEC §17.2/§17.7).
+After=network-online.target aulasense-whatsapp.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=aulasense
+Group=aulasense
+WorkingDirectory=/home/aulasense/aulasense
+# OJO (hallazgo README §P8): el EnvironmentFile PISA los Environment= de esta unit. Los
+# valores reales de umbral/cooldown/tope/lookback/stop-file son los del .env de la distro.
+EnvironmentFile=/home/aulasense/aulasense/.env
+Environment=PYTHONUNBUFFERED=1
+# Rutas absolutas (systemd no expande ~) y flags reales del CLI: --loop + --intervalo 30
+# (mismo idioma que tools/vision_describe.py). Parada limpia: fichero centinela
+# AULASENSE_WA_STOP_FILE (default .tmp/wa_stop.flag, relativo a WorkingDirectory) o SIGTERM.
+ExecStart=/home/aulasense/venvs/aulasense/bin/python /home/aulasense/aulasense/tools/wa_alertas.py --loop --intervalo 30
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# --- Hardening (coherente con las units F25-auditoria). SIN ProtectHome a PROPOSITO:
+# escribe las 2 tablas F28 en la BD de /home/aulasense/aulasense-datos/ y lee el fichero
+# centinela de parada en el repo; ProtectSystem=full no toca /home (mismo criterio). ---
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+UMask=0077
+# Acotado (worker ligero con sqlite+httpx): un run-away no tumba la VM compartida (D-F25-3).
+MemoryMax=256M
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

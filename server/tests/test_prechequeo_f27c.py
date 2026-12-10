@@ -32,7 +32,7 @@ JPEG_MINIMO = b"\xff\xd8\xff\xe0" + b"\x00" * 40 + b"\xff\xd9"
 
 
 def _crear_db(tmp_path: Path) -> Path:
-    """DB temporal con el esquema F25+F26+F27+clef_uso (replica test_clef_f26)."""
+    """DB temporal con el esquema F25+F26+F27+F28+clef_uso (replica test_clef_f26)."""
     db = tmp_path / "aulasense.db"
     con = sqlite3.connect(db)
     try:
@@ -49,6 +49,8 @@ def _crear_db(tmp_path: Path) -> Path:
         for _nombre, ddl in esquema.COLUMNAS_F26_IMAGENES:
             con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
         for _nombre, ddl in esquema.COLUMNAS_F27_IMAGENES:
+            con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+        for _nombre, ddl in esquema.COLUMNAS_F28_IMAGENES:  # F28: decision_peligro
             con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
         con.execute(
             "CREATE TABLE vision_uso (id INTEGER PRIMARY KEY AUTOINCREMENT, "

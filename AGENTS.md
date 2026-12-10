@@ -53,6 +53,15 @@ generadas SOLO por código; el `claves/.env` de F25 quedó archivado como refere
      marca `imagen_purgada=1` y CONSERVA la fila+ia → el dataset NO se rompe). Imágenes **gitignored**.
    - **SIN caras-ML:** no reintroducir detección facial (E1). La visión opcional es detección de
      PERSONA (esp-dl espdet_pico/ESP-WHO pedestrian), NO caras, NO COCO/YOLO (inviable en S3, F23).
+   - **EXCEPCIÓN F28 de salida del perímetro (D-F28-10, orden del dueño; SPEC §17):** la foto de
+     evidencia PUEDE salir del perímetro local hacia WhatsApp/Meta y el móvil del docente, SOLO
+     con `AULASENSE_WA_ACTIVADO=y` (opt-in; default `n` = no sale NADA), SOLO ante
+     `peligro >= AULASENSE_WA_UMBRAL_PELIGRO` con cooldown 300 s por dispositivo y tope 6/hora
+     (SPEC §17.7), apagable en caliente. Sin caras-ML (regla anterior intacta) y sin datos
+     personales identificables en el mensaje («posible peligro», nunca «peligro detectado»). El
+     puente Node (Baileys) vive en la distro WSL `debian-aulasense` con el node de
+     `/home/aulasense/node` — el `npm`/`node` de Windows visible por interop NO se usa (R-F28-1).
+     Sin las variables WHATSAPP en el `.env`, el sistema funciona igual.
    - El **CSI crudo NUNCA sale del chip** en la ruta crítica (el modo `GET /csi` collection es opcional,
      solo investigación, y NO se usa). Solo eventos de movimiento + métricas + la imagen de evidencia
      acotada. **C9 = cumple-parcial (local-only), no "privacidad por construcción".**

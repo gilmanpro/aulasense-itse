@@ -22,7 +22,9 @@ Preguntas en la MISMA llamada (primitivas.md, max 64): ``decision`` (choice,
 6 etiquetas mutuamente excluyentes SIN "other"), ``noul_cubre`` (companero del
 choice: <``AULASENSE_CLEF_NOUL_CUBRE_MIN`` (default 0.50 desde la calibracion
 F27-k3) -> badge REVISION_HUMANA derivado en el dashboard, NO un estado nuevo),
-``noul_calidad`` y ``score_actividad`` [ninguna,baja,media,alta].
+``noul_calidad``, ``noul_peligro`` (F28, SPEC §17.1: probabilidad de
+PELIGRO para las personas del aula; fail-closed en el consumidor de alertas)
+y ``score_actividad`` [ninguna,baja,media,alta].
 
 Reglas duras respetadas
 -----------------------
@@ -178,6 +180,7 @@ COLUMNAS_DECISION_REQUERIDAS: tuple[str, ...] = (
     "decision_cubre",
     "decision_calidad",
     "decision_actividad",
+    "decision_peligro",  # F28 (SPEC §17.1)
 )
 COLUMNAS_CLEF_USO: tuple[str, ...] = (
     "ts_ms",
@@ -233,6 +236,7 @@ class RespuestaClef:
     confianza: float | None = None
     cubre: float | None = None
     calidad: float | None = None
+    peligro: float | None = None
     actividad: str | None = None
     refusal: bool = False
     tokens: int | None = None
@@ -402,7 +406,7 @@ def verificar_esquema(con: sqlite3.Connection) -> None:
     faltan = [c for c in COLUMNAS_DECISION_REQUERIDAS if c not in columnas]
     if faltan:
         raise ErrorEsquema(
-            f"faltan columnas F26 en 'imagenes' ({', '.join(faltan)}) -> "
+            f"faltan columnas F26/F28 en 'imagenes' ({', '.join(faltan)}) -> "
             f"{MENSAJE_SIN_MIGRAR_F26}"
         )
     uso = cliente.columnas_tabla(con, "clef_uso")
@@ -589,15 +593,16 @@ def _guardar_decision(
     cubre: float | None,
     calidad: float | None,
     actividad: str | None,
+    peligro: float | None,
 ) -> None:
     con.execute(
         "UPDATE imagenes SET decision_estado = 'hecho', decision_etiqueta = ?, "
         "decision_confianza = ?, decision_modelo = ?, decision_ts_ms = ?, "
         "decision_tokens = ?, decision_cubre = ?, decision_calidad = ?, "
-        "decision_actividad = ? WHERE id = ?",
+        "decision_actividad = ?, decision_peligro = ? WHERE id = ?",
         (
             etiqueta, confianza, modelo, int(ts_ms), tokens,
-            cubre, calidad, actividad, int(imagen_id),
+            cubre, calidad, actividad, peligro, int(imagen_id),
         ),
     )
     con.commit()
@@ -644,7 +649,7 @@ def construir_state_textual(descripcion: str | None, etiquetas: str | None) -> d
 
 
 def construir_questions() -> dict[str, Any]:
-    """Mapa de preguntas de la MISMA llamada (choice + 2 noul + score)."""
+    """Mapa de preguntas de la MISMA llamada (choice + 3 noul + score; F28)."""
     return {
         "decision": {
             "type": "choice",
@@ -671,6 +676,15 @@ def construir_questions() -> dict[str, Any]:
                 "¿La escena descrita corresponde a una imagen legible (no negra, "
                 "no corrupta, no distorsionada)?"
             ),
+        },
+        "noul_peligro": {
+            "type": "noul",
+            "instructions": (
+                "¿La imagen muestra una situación de PELIGRO para las personas del aula: incendio o humo, "
+                "persona caída o inmóvil en el suelo, evacuación, objeto peligroso, agresión física o arma? "
+                "Responde a la probabilidad de que SÍ. Si la imagen está degradada, borrosa o no permite "
+                "juzgarlo, responde a una probabilidad BAJA."
+            ) + _ANTI_INYECCION,
         },
         "score_actividad": {
             "type": "score",
@@ -765,6 +779,13 @@ def parsear_respuesta(cuerpo: dict[str, Any], modelo: str) -> RespuestaClef:
     calidad = (
         _float(noul_calidad.get("noul")) if isinstance(noul_calidad, dict) else None
     )
+    # F28 (SPEC §17.1): un dato ausente/malo en noul_peligro NUNCA invalida
+    # la decision de aula -> peligro = None y ``ok`` intacto (fail-closed vive
+    # en el consumidor: decision_peligro IS NULL = no se alerta).
+    noul_peligro = answers.get("noul_peligro")
+    peligro = (
+        _float(noul_peligro.get("noul")) if isinstance(noul_peligro, dict) else None
+    )
     score_act = answers.get("score_actividad")
     actividad = (
         _etiqueta_actividad(_float(score_act.get("score")))
@@ -779,6 +800,7 @@ def parsear_respuesta(cuerpo: dict[str, Any], modelo: str) -> RespuestaClef:
         confianza=confianza,
         cubre=cubre,
         calidad=calidad,
+        peligro=peligro,
         actividad=actividad,
         tokens=tokens,
         coste_usd=coste,
@@ -1118,6 +1140,7 @@ def procesar_pasada(
                 cubre=None,
                 calidad=0.0,
                 actividad=None,
+                peligro=None,  # juicio local: sin probabilidad del modelo
             )
             registrar_uso(
                 con,
@@ -1159,6 +1182,7 @@ def procesar_pasada(
                 cubre=resultado.cubre,
                 calidad=resultado.calidad,
                 actividad=resultado.actividad,
+                peligro=resultado.peligro,
             )
             registrar_uso(
                 con,
@@ -1203,6 +1227,7 @@ def procesar_pasada(
                     cubre=None,
                     calidad=0.0,
                     actividad=None,
+                    peligro=None,  # juicio local: sin probabilidad del modelo
                 )
                 registrar_uso(
                     con,

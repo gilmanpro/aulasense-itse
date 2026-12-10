@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import http.client
 import io
 import json
 import logging
@@ -47,6 +48,8 @@ import shutil
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -116,6 +119,27 @@ VENTANA_MOTION_MS = 24 * 60 * 60 * 1000
 POLL_INGESTA_S = 0.4  # latencia objetivo <2 s global (SPEC §9)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# --- F28 (SPEC §17.5/§17.9): proxy al puente WhatsApp (Baileys) ---------------
+# El navegador NUNCA habla con el puente (bind 127.0.0.1:8105 + Bearer token):
+# todo pasa por los endpoints /api/whatsapp/*, que heredan ``guardia_sesion``.
+# Timeout explícito en CADA llamada (este es el PRIMER cliente HTTP saliente del
+# dashboard) y puente caído ⇒ 200 con estado ``sin-dato``, nunca 500.
+WA_PUENTE_URL_DEFECTO = "http://127.0.0.1:8105"  # contrato §17.4 (bind loopback)
+WA_TIMEOUT_GET_S = 5.0     # §17.5: 5 s en GET
+WA_TIMEOUT_POST_S = 15.0   # §17.5: 15 s en POST (puede llevar la foto adjunta)
+WA_TIMEOUT_SALUD_S = 2.0   # /api/salud: sonda corta, el semáforo no se cuelga
+WA_CUERPO_MAX_B = 262_144  # 256 KB: mismo tope de cuerpo que el puente (§17.4)
+WA_UMBRAL_DEFECTO = 0.60   # AULASENSE_WA_UMBRAL_PELIGRO (§17.2)
+WA_MAX_HORA_DEFECTO = 6    # AULASENSE_WA_MAX_HORA (§17.7)
+WA_COOLDOWN_S_DEFECTO = 300  # AULASENSE_WA_COOLDOWN_S (§17.7)
+RE_E164 = re.compile(r"^[1-9]\d{6,14}$")  # 7-15 dígitos, el primero 1-9 (§17.5)
+# Columnas públicas del historial que ve el navegador (§17.5): NUNCA destino_mask
+# ni detalle (el número completo ni siquiera está en la BD, D-F28-5).
+WA_COLUMNAS_ALERTAS = (
+    "id", "ts_ms", "imagen_id", "device_id", "estado", "intentos",
+    "enviado_ms", "peligro", "umbral", "etiqueta", "motivo",
+)
 
 # --- DDL literal de SPEC §8.1 (copia local deliberada) ------------------------
 # La ingesta es la dueña del esquema (§8.1); el dashboard solo lo replica como
@@ -1664,6 +1688,71 @@ def _check_consumo(
     return "verde", f"{dia}/{tope_dia} del día"
 
 
+def _wa_check_estado(puente: dict[str, Any], destino_mask: str | None) -> tuple[str, str | None]:
+    """(estado, detalle) del check ``whatsapp`` con la función ya ACTIVADA (§17.9)."""
+    if puente["estado"] == "sin-dato":
+        return "sin-dato", puente.get("motivo")
+    if puente["estado"] == "desvinculado":
+        return "critico", "sesión desvinculada: re-vincular con QR desde el panel (re-auth)"
+    if puente["estado"] != "conectado":
+        return "warn", "puente vivo pero no conectado a WhatsApp"
+    if not destino_mask:
+        return "warn", "conectado pero sin destino (AULASENSE_WA_DESTINO u override)"
+    return "verde", "conectado y con destino"
+
+
+def _whatsapp_salud(
+    con: sqlite3.Connection, ahora: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Check ``whatsapp`` + bloque público del semáforo (SPEC §17.9).
+
+    Los 5 estados: ``info`` (función apagada: lo esperado), ``sin-dato`` (puente
+    mudo o esquema F28 sin aplicar), ``warn`` (puente vivo pero no conectado o
+    sin destino), ``critico`` (desvinculado: exige re-vincular con QR) y
+    ``verde`` (conectado y con destino). NUNCA expone el número completo ni el
+    token: solo ``destino_mask`` (los 4 últimos dígitos).
+    """
+    cfg = _wa_config()
+    bloque: dict[str, Any] = {
+        "activado": cfg["activado"],
+        "estado": "desactivado" if not cfg["activado"] else "sin-dato",
+        "destino_mask": None,
+        "alertas_enviadas_hora": _alertas_enviadas_hora(con, ahora),
+        "cooldown_s": cfg["cooldown_s"],
+        "umbral": cfg["umbral"],
+    }
+    etiqueta = "Alertas WhatsApp"
+    if not cfg["activado"]:
+        return (
+            _check(
+                "whatsapp", etiqueta, "info", None,
+                "AULASENSE_WA_ACTIVADO=n: función apagada (lo esperado)",
+            ),
+            bloque,
+        )
+    if not _esquema_f28(con):
+        return (
+            _check(
+                "whatsapp", etiqueta, "sin-dato", None,
+                "esquema F28 no aplicado (alertas_whatsapp / decision_peligro)",
+            ),
+            bloque,
+        )
+    try:  # sonda corta: el semáforo no se cuelga esperando al puente
+        respuesta = _puente_peticion("GET", "/salud", None, WA_TIMEOUT_SALUD_S)
+    except Exception as exc:  # noqa: BLE001 — /api/salud SIEMPRE responde 200
+        LOG.warning("puente WhatsApp inaccesible (%s) en GET /salud", type(exc).__name__)
+        respuesta = {"ok": False, "status": None, "datos": {}, "error": type(exc).__name__}
+    puente = _wa_puente_estado(respuesta)
+    bloque["estado"] = puente["estado"]
+    # Fallback de la máscara: la semilla del .env (también enmascarada).
+    bloque["destino_mask"] = puente["destino_mask"] or _mascarar_destino(
+        auth.valor_env("AULASENSE_WA_DESTINO", "")
+    )
+    estado, detalle = _wa_check_estado(puente, bloque["destino_mask"])
+    return _check("whatsapp", etiqueta, estado, puente["estado"], detalle), bloque
+
+
 @app.get("/api/salud")
 def api_salud() -> dict[str, Any]:
     """Semáforo de salud del sistema (SPEC §16.7) — SOLO lectura, sin secretos.
@@ -1895,6 +1984,9 @@ def api_salud() -> dict[str, Any]:
             ),
         ))
 
+        # --- F28 (§17.9): alertas WhatsApp (opt-in; 5 estados) ----------------
+        check_wa, whatsapp = _whatsapp_salud(con, ahora)
+        checks.append(check_wa)
         # --- tarjetas del panel ------------------------------------------------
         retains = _leer_retains(con)
         payload_ie, device_ie = _payload_retain_reciente(retains, "imagen_estado")
@@ -2034,6 +2126,7 @@ def api_salud() -> dict[str, Any]:
         },
         "disco": disco,
         "tuneles": tuneles,
+        "whatsapp": whatsapp,
         "nota": _NOTA_HONESTA_SALUD,
     }
 
@@ -3024,6 +3117,533 @@ async def internal_evento(evento: EventoSintetico, request: Request) -> JSONResp
             "filas": creado["filas"],
         },
     )
+
+
+# ------------------------------------------------------------------------------
+# F28 (SPEC §17.5/§17.9) — Alertas WhatsApp: proxy autenticado al puente Node
+# ------------------------------------------------------------------------------
+# El navegador NUNCA habla con el puente (bind 127.0.0.1:8105 + token Bearer en
+# cabecera): todo pasa por estos endpoints, que heredan ``guardia_sesion``. Los
+# que tienen EFECTO EXTERNO (abrir QR, desvincular, cambiar el destino, enviar
+# una prueba) añaden Origin guard (precedente ``POST /api/validacion``) y los dos
+# de vinculación exigen además la password del admin (D-F28-7, sin crear sesión).
+# El dashboard NO escribe en la BD canónica (D-F28-6): de ``alertas_whatsapp``
+# solo LEE y de forma defensiva (tabla ausente ⇒ ``esquema_f28`` False, nunca una
+# excepción ni un 500).
+
+
+def _int_o_none(valor: Any) -> int | None:
+    """Entero o ``None`` (respuestas del puente y columnas ausentes)."""
+    try:
+        return int(valor) if valor is not None and valor != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _wa_activado() -> bool:
+    """``AULASENSE_WA_ACTIVADO`` (default ``n``): opt-in de TODA la función F28."""
+    crudo = (auth.valor_env("AULASENSE_WA_ACTIVADO", "n") or "").strip().lower()
+    return crudo in ("y", "yes", "1", "true", "si", "sí")
+
+
+def _wa_config() -> dict[str, Any]:
+    """Parámetros públicos del panel (jamás secretos: sin token, sin número)."""
+    return {
+        "activado": _wa_activado(),
+        "umbral": _env_float("AULASENSE_WA_UMBRAL_PELIGRO", WA_UMBRAL_DEFECTO),
+        "cooldown_s": _env_int("AULASENSE_WA_COOLDOWN_S", WA_COOLDOWN_S_DEFECTO),
+        "max_hora": _env_int("AULASENSE_WA_MAX_HORA", WA_MAX_HORA_DEFECTO),
+    }
+
+
+def _mascarar_destino(numero: Any) -> str | None:
+    """``***4567`` (solo los 4 últimos dígitos): el número nunca sale (D-F28-5)."""
+    digitos = re.sub(r"\D", "", str(numero or ""))
+    if len(digitos) < 4:
+        return None
+    return "***" + digitos[-4:]
+
+
+def _normalizar_e164(valor: Any) -> str | None:
+    """``+<dígitos>`` si cumple E.164 (§17.5), ``None`` si no (⇒ 422 en el PUT)."""
+    limpio = re.sub(r"[\s\-()]", "", str(valor or "").strip())
+    if limpio.startswith("+"):
+        limpio = limpio[1:]
+    if RE_E164.match(limpio) is None:
+        return None
+    return "+" + limpio
+
+
+def _json_o_vacio(crudo: bytes) -> dict[str, Any]:
+    """JSON del puente; cuerpo ilegible o no-dict ⇒ {} (nunca una excepción)."""
+    try:
+        datos = json.loads(crudo.decode("utf-8", "replace")) if crudo else {}
+    except ValueError:
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def _puente_peticion(
+    metodo: str,
+    ruta: str,
+    cuerpo: dict[str, Any] | None = None,
+    timeout: float = WA_TIMEOUT_GET_S,
+) -> dict[str, Any]:
+    """Una llamada al puente. NUNCA lanza: ``{ok, status, datos, error}``.
+
+    ``error`` es SOLO el nombre de la excepción (nunca la URL: el token viaja en
+    cabecera y no se registra jamás). Proxy del entorno desactivado
+    (``ProxyHandler({})``): 127.0.0.1 no debe salir por un proxy corporativo.
+    """
+    base = (auth.valor_env("AULASENSE_WA_URL", "") or "").strip() or WA_PUENTE_URL_DEFECTO
+    url = base.rstrip("/") + ruta
+    datos_envio = json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None
+    peticion = urllib.request.Request(url, data=datos_envio, method=metodo)
+    peticion.add_header("Accept", "application/json")
+    if datos_envio is not None:
+        peticion.add_header("Content-Type", "application/json")
+    token = (auth.valor_env("AULASENSE_WA_TOKEN", "") or "").strip()
+    if token:
+        peticion.add_header("Authorization", f"Bearer {token}")
+    abridor = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with abridor.open(peticion, timeout=timeout) as respuesta:
+            return {
+                "ok": 200 <= int(respuesta.status) < 300,
+                "status": int(respuesta.status),
+                "datos": _json_o_vacio(respuesta.read(WA_CUERPO_MAX_B)),
+                "error": None,
+            }
+    except urllib.error.HTTPError as exc:  # 4xx/5xx del puente (cuerpo JSON útil)
+        try:
+            crudo = exc.read(WA_CUERPO_MAX_B)
+        except (OSError, http.client.HTTPException):
+            crudo = b""
+        return {
+            "ok": False,
+            "status": int(exc.code),
+            "datos": _json_o_vacio(crudo),
+            "error": None,
+        }
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        # URLError / conexión rechazada / timeout son OSError: puente caído.
+        return {"ok": False, "status": None, "datos": {}, "error": type(exc).__name__}
+
+
+async def _wa_puente(
+    metodo: str,
+    ruta: str,
+    cuerpo: dict[str, Any] | None = None,
+    timeout: float = WA_TIMEOUT_GET_S,
+) -> dict[str, Any]:
+    """Envoltura asíncrona: la red SIEMPRE fuera del event loop y sin excepciones."""
+    try:
+        return await asyncio.to_thread(_puente_peticion, metodo, ruta, cuerpo, timeout)
+    except Exception as exc:  # noqa: BLE001 — el proxy JAMÁS devuelve 500 al navegador
+        LOG.warning(
+            "puente WhatsApp inaccesible (%s) en %s %s", type(exc).__name__, metodo, ruta
+        )
+        return {"ok": False, "status": None, "datos": {}, "error": type(exc).__name__}
+
+
+def _wa_motivo(respuesta: dict[str, Any]) -> str:
+    """Motivo corto y sin secretos de una degradación a ``sin-dato``."""
+    if respuesta.get("status") is None:
+        return "puente no responde"
+    return f"puente HTTP {respuesta.get('status')}"
+
+
+def _wa_sin_dato(detalle: str, **extra: Any) -> JSONResponse:
+    """Degradación honesta del proxy: 200 con estado ``sin-dato`` (NUNCA 500)."""
+    return JSONResponse(
+        status_code=200,
+        content={"ok": False, "estado": "sin-dato", "detalle": detalle, **extra},
+    )
+
+
+def _wa_puente_estado_vacio() -> dict[str, Any]:
+    """Estado del puente degradado: MISMA forma que ``GET /salud`` (§17.4)."""
+    return {
+        "estado": "sin-dato",
+        "node": None,
+        "baileys": None,
+        "qr_disponible": False,
+        "vinculado": False,
+        "destino_mask": None,
+        "uptime_s": None,
+        "ultimo_envio_ms": None,
+        "errores_recientes": [],
+        "motivo": None,
+    }
+
+
+def _wa_puente_estado(respuesta: dict[str, Any]) -> dict[str, Any]:
+    """Blanquea ``/salud``: solo campos públicos y destino ENMASCARADO."""
+    estado = _wa_puente_estado_vacio()
+    if not respuesta.get("ok"):
+        estado["motivo"] = _wa_motivo(respuesta)
+        return estado
+    datos = respuesta.get("datos") or {}
+    estado.update(
+        {
+            "estado": str(datos.get("estado") or "sin-dato")[:32],
+            "node": str(datos.get("node") or "")[:32] or None,
+            "baileys": str(datos.get("baileys") or "")[:32] or None,
+            "qr_disponible": bool(datos.get("qr_disponible")),
+            "vinculado": bool(datos.get("vinculado")),
+            "destino_mask": _mascarar_destino(datos.get("destino_mask")),
+            "uptime_s": _int_o_none(datos.get("uptime_s")),
+            "ultimo_envio_ms": _int_o_none(datos.get("ultimo_envio_ms")),
+            "errores_recientes": [
+                {
+                    "ts_ms": _int_o_none(item.get("ts_ms")),
+                    "error": str(item.get("error") or "")[:120] or None,
+                }
+                for item in (datos.get("errores_recientes") or [])[:5]
+                if isinstance(item, dict)
+            ],
+        }
+    )
+    return estado
+
+
+def _esquema_f28(con: sqlite3.Connection) -> bool:
+    """¿Migración F28 aplicada? (historial + columna ``decision_peligro``)."""
+    return _tabla_existe(con, "alertas_whatsapp") and "decision_peligro" in _columnas_de(
+        con, "imagenes"
+    )
+
+
+def _alertas_whatsapp(limite: int) -> tuple[list[dict[str, Any]], bool]:
+    """Historial de alertas (SOLO lectura, D-F28-6); tabla ausente ⇒ ([], False).
+
+    Se seleccionan únicamente columnas públicas: ``destino_mask`` y ``detalle``
+    no salen del servidor (el número completo ni siquiera está en la BD).
+    """
+    con = _conectar()
+    filas: list[dict[str, Any]] = []
+    try:
+        if not _tabla_existe(con, "alertas_whatsapp"):
+            return [], False
+        columnas = _columnas_de(con, "alertas_whatsapp")
+        seleccion = ", ".join(c for c in WA_COLUMNAS_ALERTAS if c in columnas)
+        if not seleccion:
+            return [], False
+        filas = _filas(
+            con,
+            f"SELECT {seleccion} FROM alertas_whatsapp "
+            "ORDER BY ts_ms DESC, id DESC LIMIT ?",
+            (limite,),
+        )
+    except sqlite3.Error:  # esquema a medias / DB bloqueada: degradación limpia
+        return [], False
+    finally:
+        con.close()
+    return [{c: fila.get(c) for c in WA_COLUMNAS_ALERTAS} for fila in filas], True
+
+
+def _alertas_enviadas_hora(con: sqlite3.Connection, ahora: int) -> int | None:
+    """Alertas ``enviada`` en la última hora (§17.7); ``None`` si no hay tabla."""
+    if not _tabla_existe(con, "alertas_whatsapp"):
+        return None
+    try:
+        fila = con.execute(
+            "SELECT COUNT(*) FROM alertas_whatsapp "
+            "WHERE estado = 'enviada' AND ts_ms >= ?",
+            (ahora - VENTANA_HORA_MS_SALUD,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    return int(fila[0] or 0) if fila is not None else None
+
+
+def _verificar_password_admin(ip: str, password: str) -> dict[str, Any]:
+    """Re-autenticación (D-F28-7) SIN crear sesión: mismo hash y mismo lockout.
+
+    Devuelve ``{"estado": "ok"|"fallo"|"bloqueado", "restante_ms": int|None}``.
+    El intento se AUDITA en ``intentos_login`` (misma tabla que ``POST /login``).
+    """
+    usuario = auth.usuario_admin()
+    con = _conectar()
+    try:
+        restante = auth.bloqueo_restante_ms(con, ip, usuario)
+        if restante > 0:
+            return {"estado": "bloqueado", "restante_ms": restante}
+        fila = auth.obtener_usuario(con, usuario)
+        # Siempre se verifica un hash real (señuelo si el usuario no existe).
+        hash_ref = fila["pass_hash"] if fila else _hash_senuelo()
+        ok = auth.verificar_password(password, hash_ref) and fila is not None
+        auth.registrar_intento(con, ip, usuario, ok)
+        return {"estado": "ok" if ok else "fallo", "restante_ms": None}
+    finally:
+        con.close()
+
+
+async def _wa_reautenticar(request: Request, password: str) -> Response | None:
+    """Origin guard + password del admin para los POST con efecto externo.
+
+    ``None`` = adelante; un ``Response`` = rechazo (403 Origin, 403 password,
+    429 lockout). Nunca crea sesión nueva.
+    """
+    if not _origen_permitido(request.headers.get("origin")):
+        return _respuesta_403("Origin no permitido")
+    resultado = await asyncio.to_thread(
+        _verificar_password_admin, _ip_cliente(request), password
+    )
+    if resultado["estado"] == "bloqueado":
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "demasiados intentos fallidos; reintenta más tarde"},
+            headers={
+                "Retry-After": str(auth.segundos_retry_after(int(resultado["restante_ms"])))
+            },
+        )
+    if resultado["estado"] != "ok":
+        return _respuesta_403("password incorrecta")
+    return None
+
+
+class ReauthWhatsapp(BaseModel):
+    """Cuerpo de los POST de vinculación (D-F28-7): password del admin."""
+
+    password: str = Field(default="", max_length=256)
+
+
+class DestinoWhatsapp(BaseModel):
+    """Cuerpo de ``PUT /api/whatsapp/destino`` (E.164, §17.5)."""
+
+    destino: str = Field(default="", max_length=32)
+
+
+class PruebaWhatsapp(BaseModel):
+    """Cuerpo opcional de ``POST /api/whatsapp/prueba`` (texto ≤500, §17.6)."""
+
+    texto: str | None = Field(default=None, max_length=500)
+
+
+@app.get("/api/whatsapp/estado")
+async def api_whatsapp_estado() -> dict[str, Any]:
+    """Estado del puente + config local + últimas alertas (§17.5).
+
+    Puente caído ⇒ ``puente.estado = "sin-dato"`` con **200** (nunca 500).
+    """
+    cfg = _wa_config()
+    puente = _wa_puente_estado(await _wa_puente("GET", "/salud", None, WA_TIMEOUT_GET_S))
+    filas, esquema = _alertas_whatsapp(5)
+    return {
+        "activado": cfg["activado"],
+        "umbral": cfg["umbral"],
+        "cooldown_s": cfg["cooldown_s"],
+        "max_hora": cfg["max_hora"],
+        "puente": puente,
+        "esquema_f28": esquema,
+        "alertas_recientes": filas,
+    }
+
+
+@app.post("/api/whatsapp/vincular")
+async def api_whatsapp_vincular(cuerpo: ReauthWhatsapp, request: Request) -> Response:
+    """Abre la ventana de vinculación (QR) en el puente — re-auth + Origin."""
+    rechazo = await _wa_reautenticar(request, cuerpo.password)
+    if rechazo is not None:
+        return rechazo
+    respuesta = await _wa_puente("POST", "/vincular", {}, WA_TIMEOUT_POST_S)
+    if respuesta["status"] == 409:
+        return JSONResponse(status_code=409, content={"detail": "ya vinculado"})
+    if not respuesta["ok"]:
+        return _wa_sin_dato(_wa_motivo(respuesta), ventana_s=None)
+    return JSONResponse(
+        status_code=200,
+        content={"ok": True, "ventana_s": _int_o_none((respuesta["datos"] or {}).get("ventana_s"))},
+    )
+
+
+@app.get("/api/whatsapp/qr")
+async def api_whatsapp_qr() -> Response:
+    """QR SOLO con ventana abierta y con ``Cache-Control: no-store`` (§17.8)."""
+    respuesta = await _wa_puente("GET", "/qr", None, WA_TIMEOUT_GET_S)
+    if respuesta["status"] == 409:
+        error = str((respuesta["datos"] or {}).get("error") or "")
+        detalle = "ya vinculado" if error == "ya_vinculado" else "sin ventana de vinculación"
+        return JSONResponse(status_code=409, content={"detail": detalle})
+    if not respuesta["ok"]:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "qr_data_url": None,
+                "expira_en_s": None,
+                "estado": "sin-dato",
+                "detalle": _wa_motivo(respuesta),
+            },
+        )
+    datos = respuesta["datos"] or {}
+    qr = str(datos.get("qr_data_url") or "")
+    # El QR es una CREDENCIAL: solo se reenvía un data-URL PNG y con tope de tamaño.
+    if not qr.startswith("data:image/png;base64,") or len(qr) > 131_072:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "qr_data_url": None,
+                "expira_en_s": None,
+                "estado": "sin-dato",
+                "detalle": "el puente no entregó un QR válido",
+            },
+        )
+    return JSONResponse(
+        status_code=200,
+        content={
+            "qr_data_url": qr,
+            "expira_en_s": _int_o_none(datos.get("expira_en_s")),
+            "estado": "ok",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/whatsapp/desvincular")
+async def api_whatsapp_desvincular(cuerpo: ReauthWhatsapp, request: Request) -> Response:
+    """Cierra la sesión de Baileys y borra el store local — re-auth + Origin."""
+    rechazo = await _wa_reautenticar(request, cuerpo.password)
+    if rechazo is not None:
+        return rechazo
+    respuesta = await _wa_puente("POST", "/desvincular", {}, WA_TIMEOUT_POST_S)
+    if respuesta["status"] == 409:
+        return JSONResponse(status_code=409, content={"detail": "no hay sesión vinculada"})
+    if not respuesta["ok"]:
+        return _wa_sin_dato(_wa_motivo(respuesta))
+    return JSONResponse(status_code=200, content={"ok": True})
+
+
+@app.get("/api/whatsapp/destino")
+async def api_whatsapp_destino() -> dict[str, Any]:
+    """Destino configurado, SIEMPRE enmascarado (§17.5: nunca el número completo)."""
+    respuesta = await _wa_puente("GET", "/config", None, WA_TIMEOUT_GET_S)
+    if not respuesta["ok"]:
+        return {
+            "destino": None,
+            "destino_mask": None,
+            "origen": None,
+            "estado": "sin-dato",
+            "detalle": _wa_motivo(respuesta),
+        }
+    datos = respuesta["datos"] or {}
+    mascara = _mascarar_destino(datos.get("destino"))
+    return {
+        "destino": mascara,
+        "destino_mask": mascara,
+        "origen": str(datos.get("origen") or "")[:16] or None,
+        "estado": "ok",
+    }
+
+
+@app.put("/api/whatsapp/destino")
+async def api_whatsapp_destino_guardar(cuerpo: DestinoWhatsapp, request: Request) -> Response:
+    """Valida E.164 EN PYTHON y lo persiste en el puente (override, §17.4)."""
+    if not _origen_permitido(request.headers.get("origin")):
+        return _respuesta_403("Origin no permitido")
+    numero = _normalizar_e164(cuerpo.destino)
+    if numero is None:
+        raise HTTPException(status_code=422, detail="E.164 inválido")
+    respuesta = await _wa_puente("PUT", "/config", {"destino": numero}, WA_TIMEOUT_POST_S)
+    if respuesta["status"] == 422:
+        raise HTTPException(status_code=422, detail="E.164 inválido")
+    if not respuesta["ok"]:
+        return _wa_sin_dato(_wa_motivo(respuesta), destino=None, destino_mask=None)
+    datos = respuesta["datos"] or {}
+    mascara = _mascarar_destino(datos.get("destino") or numero)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "destino": mascara,
+            "destino_mask": mascara,
+            "origen": str(datos.get("origen") or "override")[:16],
+        },
+    )
+
+
+@app.delete("/api/whatsapp/destino")
+async def api_whatsapp_destino_borrar(request: Request) -> Response:
+    """Borra el override y vuelve a la semilla del ``.env`` (§17.4)."""
+    if not _origen_permitido(request.headers.get("origin")):
+        return _respuesta_403("Origin no permitido")
+    respuesta = await _wa_puente("DELETE", "/config/destino", None, WA_TIMEOUT_POST_S)
+    if not respuesta["ok"]:
+        return _wa_sin_dato(_wa_motivo(respuesta), destino=None, destino_mask=None)
+    datos = respuesta["datos"] or {}
+    mascara = _mascarar_destino(datos.get("destino"))
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "destino": mascara,
+            "destino_mask": mascara,
+            "origen": str(datos.get("origen") or "")[:16] or None,
+        },
+    )
+
+
+@app.post("/api/whatsapp/prueba")
+async def api_whatsapp_prueba(cuerpo: PruebaWhatsapp, request: Request) -> Response:
+    """Alerta de prueba (SOLO texto) al destino configurado (§17.4/§17.5)."""
+    if not _origen_permitido(request.headers.get("origin")):
+        return _respuesta_403("Origin no permitido")
+    texto = (cuerpo.texto or "").strip()[:500]
+    respuesta = await _wa_puente(
+        "POST", "/enviar-prueba", {"texto": texto} if texto else {}, WA_TIMEOUT_POST_S
+    )
+    if respuesta["status"] in (409, 422):
+        error = str((respuesta["datos"] or {}).get("error") or "")
+        detalle = {
+            "no_conectado": "el puente no está conectado a WhatsApp",
+            "destino_invalido": "el destino configurado no tiene WhatsApp",
+            "sin_destino": "no hay número destino configurado",
+        }.get(error, error or "petición rechazada por el puente")
+        return JSONResponse(status_code=int(respuesta["status"]), content={"detail": detalle})
+    if not respuesta["ok"]:
+        return _wa_sin_dato(_wa_motivo(respuesta), mensaje_id=None)
+    datos = respuesta["datos"] or {}
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "mensaje_id": str(datos.get("mensaje_id") or "")[:64] or None,
+            "enviado_ms": _int_o_none(datos.get("enviado_ms")),
+        },
+    )
+
+
+@app.get("/api/whatsapp/alertas")
+def api_whatsapp_alertas(limite: int | None = None) -> dict[str, Any]:
+    """Historial de alertas (SOLO lectura; tabla ausente ⇒ ``esquema_f28`` False)."""
+    lim = _clamp_limite(limite, 50)
+    filas, esquema = _alertas_whatsapp(lim)
+    return {"limite": lim, "filas": filas, "esquema_f28": esquema}
+
+
+@app.get("/api/whatsapp/pruebas")
+async def api_whatsapp_pruebas(limite: int | None = None) -> dict[str, Any]:
+    """Últimas pruebas de envío registradas por el puente (proxy, §17.4)."""
+    lim = _clamp_limite(limite, 20)
+    respuesta = await _wa_puente("GET", "/pruebas", None, WA_TIMEOUT_GET_S)
+    if not respuesta["ok"]:
+        return {
+            "limite": lim,
+            "items": [],
+            "estado": "sin-dato",
+            "detalle": _wa_motivo(respuesta),
+        }
+    items = [
+        {
+            "ts_ms": _int_o_none(item.get("ts_ms")),
+            "ok": bool(item.get("ok")),
+            "mensaje_id": str(item.get("mensaje_id") or "")[:64] or None,
+            "error": str(item.get("error") or "")[:120] or None,
+        }
+        for item in ((respuesta["datos"] or {}).get("items") or [])[:lim]
+        if isinstance(item, dict)
+    ]
+    return {"limite": lim, "items": items, "estado": "ok"}
 
 
 # ------------------------------------------------------------------------------

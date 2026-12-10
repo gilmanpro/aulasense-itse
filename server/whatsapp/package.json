@@ -1,0 +1,21 @@
+{
+  "name": "aulasense-whatsapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Puente de alertas WhatsApp (Baileys) de AulaSense — corre SOLO dentro de WSL debian-aulasense con el node de la distro.",
+  "type": "module",
+  "main": "puente.mjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node puente.mjs",
+    "check": "node --check puente.mjs"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.1.0",
+    "better-sqlite3": "^12.11.1",
+    "pino": "^10.4.0",
+    "qrcode": "1.5.4"
+  }
+}

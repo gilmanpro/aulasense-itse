@@ -1319,6 +1319,7 @@ def _decision_clef_unica(
                 cubre=None,
                 calidad=0.0,
                 actividad=None,
+                peligro=None,  # juicio local: sin probabilidad del modelo
             )
             _marcar_estado(con, imagen_id, "omitido")
             _registrar_motivo(
@@ -1345,6 +1346,7 @@ def _decision_clef_unica(
                 cubre=resultado.cubre,
                 calidad=resultado.calidad,
                 actividad=resultado.actividad,
+                peligro=resultado.peligro,  # F28: decision_peligro (SPEC §17.1)
             )
             if (
                 resultado.etiqueta == "IMAGEN_DEGRADADA"

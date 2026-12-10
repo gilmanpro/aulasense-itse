@@ -64,10 +64,15 @@ mkdir -p /home/aulasense/aulasense-datos/imagenes
 # F26 (D-F26-6): `--exclude '.env'` — el .env UNICO de la distro NO se pisa nunca con
 # rsync: cada maquina gestiona el suyo (Windows: el del repo; WSL: /home/aulasense/
 # aulasense/.env, chmod 600). Se JUBILA el workaround `sed` de la auditoria 2026-11-15.
+# F28 (R-F28-8): `--exclude 'server/whatsapp/node_modules'` — los modulos del puente se
+# instalan SOLO en la distro y el `--delete` los BORRARIA en la primera sincronizacion;
+# `--exclude 'server/deploy/distro-8100'` — fichero que existe SOLO en la distro.
+# Verificar SIEMPRE con `--dry-run` antes (seccion F28, abajo).
 rsync -a --delete \
   --exclude '.git' --exclude 'server/.venv' --exclude 'server/datos' --exclude '.tmp' \
   --exclude 'firmware' --exclude '__pycache__' --exclude '.pytest_cache' \
   --exclude 'analysis/dataset' --exclude 'assets/video' --exclude '.env' \
+  --exclude 'server/whatsapp/node_modules' --exclude 'server/deploy/distro-8100' \
   /mnt/c/Users/Gilman/Desktop/1-Universidad/itse/iot2/aulasense/ /home/aulasense/aulasense/
 
 chown -R aulasense:aulasense /home/aulasense/aulasense /home/aulasense/aulasense-datos
@@ -314,6 +319,122 @@ túneles vía `wsl-port --json status` extrayendo **SOLO `id`/`state`/`remote`/
 contiene datos de acceso: NUNCA se imprime ni se serializa — lección pass VPS).
 Escribe `server/datos/tuneles_estado.json` (`{ts_ms, tuneles:[{id,state,remote,ts_ms}]}`)
 que el panel `/salud` lee con frescura (ausente/stale → gris "sin datos", D-F26-8).
+
+## F28 — Alertas por WhatsApp: puente Node/Baileys + worker de alertas (SPEC §17.10)
+
+Dos services nuevos, ambos en `debian-aulasense`:
+
+| Unit | Qué corre | Puerto / estado |
+|---|---|---|
+| `aulasense-whatsapp.service` | puente Node `server/whatsapp/puente.mjs` (Baileys 7, `node:http` nativo) | bind **127.0.0.1:8105**, token Bearer; sesión de Baileys en `~/aulasense-datos/whatsapp-auth/` (700/600) |
+| `aulasense-alertas.service` | worker Python `tools/wa_alertas.py --loop --intervalo 30` (venv del proyecto) | escritor único de `alertas_whatsapp`/`alertas_whatsapp_estado`; sin `AULASENSE_WA_ACTIVADO=y` NO hace nada |
+
+**La función es WSL-only: cero tooling en Windows.** El `npm`/`node` de Windows es visible
+dentro de WSL por interop y **NO debe usarse** (trampa verificada R-F28-1: `command -v npm`
+resuelve a `/mnt/c/Program Files/nodejs/npm` y `npm --version` "funciona", mientras
+`command -v node` está AUSENTE). Todas las llamadas van con rutas absolutas
+`/home/aulasense/node/bin/...` y ANTES de cualquier `npm` se verifica
+`/home/aulasense/node/bin/node -p process.platform` = `linux`.
+
+### Sincronización del código — CRÍTICO (R-F28-8): el rsync lleva `--delete`
+
+El rsync canónico de §"Preparación de la distro" lleva desde F28 **dos excludes nuevos**:
+`server/whatsapp/node_modules` (instalado SOLO en la distro; el `--delete` lo borraría en la
+primera sincronización) y `server/deploy/distro-8100` (fichero que existe SOLO en la distro).
+Verificar SIEMPRE con `--dry-run` antes:
+
+```bash
+wsl -d debian-aulasense -u root -- rsync -an --delete \
+  --exclude '.git' --exclude 'server/.venv' --exclude 'server/datos' --exclude '.tmp' \
+  --exclude 'firmware' --exclude '__pycache__' --exclude '.pytest_cache' \
+  --exclude 'analysis/dataset' --exclude 'assets/video' --exclude '.env' \
+  --exclude 'server/whatsapp/node_modules' --exclude 'server/deploy/distro-8100' \
+  /mnt/c/Users/Gilman/Desktop/1-Universidad/itse/iot2/aulasense/ /home/aulasense/aulasense/
+#  -n = dry-run: la salida NO debe listar node_modules ni proponer borrar distro-8100
+```
+
+Tras sincronizar de verdad, comprobar que nada se borró:
+
+```bash
+wsl -d debian-aulasense -- test -d /home/aulasense/aulasense/server/whatsapp/node_modules && echo node_modules OK
+wsl -d debian-aulasense -- test -e /home/aulasense/aulasense/server/deploy/distro-8100 && echo distro-8100 OK
+```
+
+### Node 24 por tarball (una vez, dentro de la distro; sin sudo, sin nvm, sin git)
+
+```bash
+wsl -d debian-aulasense -- bash -c '
+set -e
+cd /home/aulasense
+curl -fsSLO https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-x64.tar.xz
+curl -fsSLO https://nodejs.org/dist/v24.23.0/SHASUMS256.txt
+grep node-v24.23.0-linux-x64.tar.xz SHASUMS256.txt | sha256sum -c -    # VERIFICAR el hash
+mkdir -p /home/aulasense/node
+tar -xJf node-v24.23.0-linux-x64.tar.xz -C /home/aulasense/node --strip-components=1
+rm -f node-v24.23.0-linux-x64.tar.xz SHASUMS256.txt
+/home/aulasense/node/bin/node --version            # v24.23.0
+/home/aulasense/node/bin/node -p process.platform  # linux  <- si dice "win32", PARAR
+'
+# Directorio de la sesion de Baileys (700), FUERA del repo:
+wsl -d debian-aulasense -- install -d -m 700 /home/aulasense/aulasense-datos/whatsapp-auth
+```
+
+### Dependencias del puente y token (siempre con el node de la distro)
+
+```bash
+wsl -d debian-aulasense -- bash -c '
+set -e
+cd /home/aulasense/aulasense/server/whatsapp
+export PATH=/home/aulasense/node/bin:$PATH
+command -v node npm            # DEBE imprimir /home/aulasense/node/bin/... (NUNCA /mnt/c)
+npm install --omit=dev
+# el lock se copia de vuelta al repo de Windows (el git vive alli) para commitearlo:
+cp package-lock.json /mnt/c/Users/Gilman/Desktop/1-Universidad/itse/iot2/aulasense/server/whatsapp/
+'
+# Token del puente: GENERADO POR CODIGO, escrito en el .env de la distro, NUNCA impreso
+# (re-ejecutar este snippet ROTA el token; regenerar si se sospecha fuga):
+wsl -d debian-aulasense -u aulasense -- sh -c '
+/home/aulasense/venvs/aulasense/bin/python - <<"PY"
+import pathlib, re, secrets
+p = pathlib.Path("/home/aulasense/aulasense/.env")
+t = p.read_text()
+t = re.sub(r"(?m)^AULASENSE_WA_TOKEN=.*$", "AULASENSE_WA_TOKEN=" + secrets.token_hex(16), t)
+p.write_text(t)
+print("AULASENSE_WA_TOKEN escrito en .env (valor NO impreso)")
+PY
+chmod 600 /home/aulasense/aulasense/.env'
+wsl -d debian-aulasense -- systemctl restart aulasense-whatsapp aulasense-alertas
+```
+
+### Instalación de las units y verificación del bind (como root)
+
+```bash
+wsl -d debian-aulasense -u root -- sh -c '
+cp /home/aulasense/aulasense/server/deploy/aulasense-whatsapp.service /etc/systemd/system/
+cp /home/aulasense/aulasense/server/deploy/aulasense-alertas.service /etc/systemd/system/
+systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/aulasense-whatsapp.service /etc/systemd/system/aulasense-alertas.service
+systemctl enable --now aulasense-whatsapp.service aulasense-alertas.service'
+wsl -d debian-aulasense -- systemctl is-active aulasense-whatsapp aulasense-alertas   # active active
+wsl -d debian-aulasense -u root -- ss -ltn | grep 8105   # esperado: SOLO 127.0.0.1:8105
+wsl -d debian-aulasense -u root -- journalctl -u aulasense-whatsapp -u aulasense-alertas -n 30 --no-pager
+```
+
+La verificación del bind es la prueba de superficie de §17.8.1: `ss -ltn` debe listar **solo**
+`127.0.0.1:8105` (el código del puente rechaza hosts no-loopback) y **ningún túnel `pub-*` del
+`wsl-port` apunta al 8105**: el único camino al puente es el proxy autenticado del dashboard
+(sesión + Origin guard, SPEC §17.5). Notas de la unit:
+
+- `Restart=always` (orden del dueño) **con `RestartPreventExitStatus=78`**: el puente sale con
+  código 78 cuando la sesión está desvinculada y NO debe reintentar en bucle (la sesión solo se
+  reconstruye escaneando el QR el dueño; ver `docs/NOTES_operacion.md` §9.2).
+- `UMask=0077`: la sesión de Baileys es un secreto (dir 700 / ficheros 600, SPEC §17.8.3).
+- **Sin `ProtectHome`**: el puente escribe en `~/aulasense-datos/whatsapp-auth/`; el resto del
+  hardening es el bloque común de las units F25-auditoría.
+- `journalctl` va con `-u root` porque `aulasense` no está en `systemd-journal` (lección F25).
+
+Operación del dueño (activar `AULASENSE_WA_ACTIVADO=y`, número destino, QR, alerta de prueba,
+desvinculación, rotación del número): `docs/NOTES_operacion.md` §9.
 
 ## Perímetro de la publicación VPS `:10062` — nota formal de riesgo (auditoría 2026-11-15)
 

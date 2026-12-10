@@ -69,7 +69,9 @@
             title="Métricas honestas: ventanas marcadas a mano contra lo que predijo el detector (matriz de confusión, recall con tamaño de muestra).">Validación</button>
     <button data-tab="galeria" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
             title="Evidencia: 1 foto QVGA al inicio de cada evento, con descripción IA, decisión de aula (Clef) y búsqueda por texto en español.">Galería</button>
-    <!-- F26-a2 (SPEC §16.7): panel estático de salud del sistema. -->
+    <!-- F28 (SPEC §17.5): alertas WhatsApp — proxy autenticado + panel. -->
+    <button data-tab="whatsapp" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
+            title="Alertas por WhatsApp ante posible peligro: estado del puente (Baileys en WSL), vinculación por QR, número destino E.164 e historial de alertas.">WhatsApp</button>    <!-- F26-a2 (SPEC §16.7): panel estático de salud del sistema. -->
     <a href="/salud" class="rounded-lg px-3 py-1.5 text-sm bg-slate-800 hover:bg-slate-700"
        title="Operación: ingesta, MQTT, telemetría, heap interno (gates 95/24 y 96/48 KB), colas de IA, consumo de credits, túneles y OTA.">Salud</a>
   </nav>
@@ -357,6 +359,99 @@
         </div>
       </div>
     </section>
+
+    <!-- ===================== WHATSAPP (F28) ===================== -->
+    <section id="tab-whatsapp" class="space-y-4" hidden>
+      <!-- Honestidad (§17.11) + excepción de privacidad D-F28-10, siempre visible. -->
+      <div class="bg-amber-950/60 border border-amber-700 text-amber-100 px-4 py-3 rounded-lg text-sm"
+           role="note" id="wa-aviso">
+        Alertas de <strong>posible peligro</strong>: el clasificador da una probabilidad, NO una
+        detección verificada. Con <code>AULASENSE_WA_ACTIVADO=y</code> la foto de evidencia
+        <strong>SALE</strong> del servidor local hacia WhatsApp/Meta y el móvil del docente.
+        Baileys es un protocolo no oficial: existe riesgo de baneo del número.
+      </div>
+
+      <div class="tarjeta p-3 space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-sm font-semibold">Estado del puente WhatsApp</h2>
+          <button id="wa-recargar" type="button"
+                  class="ml-auto rounded bg-slate-800 hover:bg-slate-700 px-2 py-1 text-xs">Recargar</button>
+        </div>
+        <p class="text-sm text-slate-200" id="wa-estado">cargando…</p>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3" id="wa-kpis"></div>
+        <p class="text-xs text-slate-400" id="wa-errores"></p>
+      </div>
+
+      <div class="tarjeta p-3 space-y-2">
+        <h2 class="text-sm font-semibold">Vinculación (QR)</h2>
+        <p class="text-xs text-slate-400">
+          Vincular o desvincular exige la password del admin (re-autenticación, sin crear sesión).
+          El QR es una credencial: se sirve solo dentro de la ventana de vinculación, caduca en ~60 s
+          y no se cachea.
+        </p>
+        <div class="flex flex-wrap items-end gap-2 text-xs">
+          <label class="flex flex-col gap-1 text-slate-300">password admin
+            <input id="wa-password" type="password" maxlength="256" autocomplete="current-password"
+                   class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-100" />
+          </label>
+          <button id="wa-vincular" type="button"
+                  class="rounded bg-slate-800 hover:bg-slate-700 px-3 py-1.5">Abrir ventana de vinculación</button>
+          <button id="wa-desvincular" type="button"
+                  class="rounded bg-red-900 hover:bg-red-800 px-3 py-1.5">Desvincular</button>
+        </div>
+        <div id="wa-qr-caja" class="hidden">
+          <img id="wa-qr" alt="QR de vinculación de WhatsApp" class="w-48 h-48 bg-white rounded p-1" />
+          <p class="text-xs text-slate-400" id="wa-qr-info"></p>
+        </div>
+        <p class="text-xs text-amber-300" id="wa-vinculo-msg"></p>
+      </div>
+
+      <div class="tarjeta p-3 space-y-2">
+        <h2 class="text-sm font-semibold">Número destino (E.164)</h2>
+        <p class="text-xs text-slate-400" id="wa-destino-info">—</p>
+        <div class="flex flex-wrap items-end gap-2 text-xs">
+          <label class="flex flex-col gap-1 text-slate-300">destino
+            <input id="wa-destino" type="text" maxlength="20" placeholder="+34600123456"
+                   class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-100" />
+          </label>
+          <button id="wa-destino-guardar" type="button"
+                  class="rounded bg-slate-800 hover:bg-slate-700 px-3 py-1.5">Guardar</button>
+          <button id="wa-destino-borrar" type="button"
+                  class="rounded bg-slate-800 hover:bg-slate-700 px-3 py-1.5">Volver al .env</button>
+          <button id="wa-prueba" type="button"
+                  class="rounded bg-emerald-800 hover:bg-emerald-700 px-3 py-1.5">Enviar alerta de prueba</button>
+        </div>
+        <p class="text-xs text-slate-300" id="wa-destino-msg"></p>
+      </div>
+
+      <div class="tarjeta p-3">
+        <h2 class="text-sm font-semibold mb-2">Historial de alertas</h2>
+        <p class="text-xs text-slate-400 mb-2">
+          Lo escribe SOLO el worker de alertas (el dashboard no escribe en la BD). Estados:
+          pendiente · enviada · error · omitida · cooldown.
+        </p>
+        <div class="tabla-scroll">
+          <table class="datos" id="tabla-wa-alertas">
+            <thead>
+              <tr><th>id</th><th>hora</th><th>imagen</th><th>device</th><th>estado</th>
+                  <th>intentos</th><th>P(peligro)</th><th>umbral</th><th>etiqueta</th><th>motivo</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="text-xs text-slate-400 mt-2" id="wa-alertas-info"></p>
+      </div>
+
+      <div class="tarjeta p-3">
+        <h2 class="text-sm font-semibold mb-2">Pruebas de envío</h2>
+        <div class="tabla-scroll">
+          <table class="datos" id="tabla-wa-pruebas">
+            <thead><tr><th>hora</th><th>ok</th><th>mensaje_id</th><th>error</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="px-4 pb-6 text-xs text-slate-500">
@@ -365,6 +460,6 @@
     nunca se mezclan con captura real. La die temp es proxy de carga de cómputo, no temperatura ambiente.
   </footer>
 
-  <script src="/static/app.js?v=f27g"></script>
+  <script src="/static/app.js?v=f28a"></script>
 </body>
 </html>

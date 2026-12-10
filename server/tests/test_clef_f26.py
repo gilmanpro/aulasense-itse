@@ -82,6 +82,8 @@ def _crear_db(tmp_path: Path, *, con_decision: bool = True, hash_unico: bool = T
         if con_decision:
             for _nombre, ddl in esquema.COLUMNAS_F26_IMAGENES:
                 con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+            for _nombre, ddl in esquema.COLUMNAS_F28_IMAGENES:  # F28: decision_peligro
+                con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
             con.executescript(esquema._DDL_CLEF_USO)
         if hash_unico:
             con.execute("CREATE UNIQUE INDEX idx_img_hash_unico ON imagenes(hash_sha256)")
@@ -194,6 +196,7 @@ def respuestas_clef(
     cubre: float = 0.95,
     calidad: float = 0.9,
     score: float = 1.6,
+    peligro: float | str | None = 0.1,
     refusal: bool = False,
     tokens: int = 520,
     cost: float = 0.00001,
@@ -209,20 +212,23 @@ def respuestas_clef(
                               for et in clef.ETIQUETAS_TAXONOMIA},
             "confidence": confidence,
         }
+    answers = {
+        "decision": decision,
+        "noul_cubre": {"type": "noul", "noul": cubre},
+        "noul_calidad": {"type": "noul", "noul": calidad},
+        "score_actividad": {
+            "type": "score",
+            "score": score,
+            "legend": {},
+            "probabilities": {},
+        },
+    }
+    if peligro is not None:  # None = la API no devolvio la pregunta (F28)
+        answers["noul_peligro"] = {"type": "noul", "noul": peligro}
     return {
         "id": "resp-test",
         "model": "cloudflare/clef-flash",
-        "answers": {
-            "decision": decision,
-            "noul_cubre": {"type": "noul", "noul": cubre},
-            "noul_calidad": {"type": "noul", "noul": calidad},
-            "score_actividad": {
-                "type": "score",
-                "score": score,
-                "legend": {},
-                "probabilities": {},
-            },
-        },
+        "answers": answers,
         "usage": {"input_tokens": tokens, "output_tokens": 0, "cost": cost},
     }
 
@@ -753,7 +759,9 @@ def test_shape_del_request(tmp_path):
     payload = clef.construir_payload(cfg, state)
     assert payload["model"] == "cloudflare/clef-flash"
     preguntas = payload["questions"]
-    assert set(preguntas) == {"decision", "noul_cubre", "noul_calidad", "score_actividad"}
+    assert set(preguntas) == {
+        "decision", "noul_cubre", "noul_calidad", "noul_peligro", "score_actividad",
+    }
     assert preguntas["decision"]["type"] == "choice"
     # taxonomia EXACTA SPEC §16.6: 6 opciones, sin "other"
     assert set(preguntas["decision"]["criteria"]) == {
@@ -761,6 +769,9 @@ def test_shape_del_request(tmp_path):
         "PRESENTACION_AL_FRENTE", "AGLOMERACION_OTRA", "IMAGEN_DEGRADADA",
     }
     assert preguntas["noul_cubre"]["type"] == "noul"
+    # F28 (SPEC 17.1): noul SIN criteria, igual forma que noul_calidad
+    assert preguntas["noul_peligro"]["type"] == "noul"
+    assert "criteria" not in preguntas["noul_peligro"]
     assert preguntas["score_actividad"]["type"] == "score"
     assert len(preguntas["score_actividad"]["criteria"]) == 4
     # con imagen el state es list -> modelo de decisión (clef-flash desde F27-k3)

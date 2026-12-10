@@ -32,6 +32,7 @@ DEVID = "0123456789abcdef"
 IDS_CHECKS = {
     "ingesta", "mqtt", "telemetria", "heap_interno", "rssi", "cola_vision",
     "cola_decision", "consumo_vision", "consumo_clef", "disco", "tuneles", "ota",
+    "whatsapp",  # F28 (SPEC §17.9): alertas WhatsApp (opt-in, 5 estados)
 }
 
 

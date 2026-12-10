@@ -477,13 +477,14 @@ function activarPestana(nombre) {
     boton.className = `rounded-lg px-3 py-1.5 text-sm ${
       activa ? "pestana-activa" : "bg-slate-800 hover:bg-slate-700"}`;
   });
-  ["monitoreo", "reportes", "validacion", "galeria"].forEach((tab) => {
+  ["monitoreo", "reportes", "validacion", "galeria", "whatsapp"].forEach((tab) => {
     const seccion = document.getElementById(`tab-${tab}`);
     if (seccion) seccion.hidden = tab !== nombre;
   });
   if (nombre === "reportes") cargarReportes();
   if (nombre === "validacion") cargarValidacion();
   if (nombre === "galeria") cargarGaleria();
+  if (nombre === "whatsapp") cargarWhatsapp();
 }
 
 function cargarTodo() {
@@ -1184,6 +1185,328 @@ function programarBusquedaGaleria() {
   }, 300);
 }
 
+/* -------------------------- WhatsApp (F28, §17.5) ------------------------- */
+// El navegador NUNCA habla con el puente Node (127.0.0.1:8105): TODO pasa por
+// el proxy autenticado /api/whatsapp/*. Cero innerHTML: el()/textContent.
+const RE_E164_WA = /^[1-9]\d{6,14}$/;
+
+function normalizarE164Wa(valor) {
+  let limpio = String(valor || "").trim().replace(/[\s\-()]/g, "");
+  if (limpio.startsWith("+")) limpio = limpio.slice(1);
+  return RE_E164_WA.test(limpio) ? `+${limpio}` : null;
+}
+
+function peticionWa(url, metodo, cuerpo) {
+  const opciones = { method: metodo, headers: { Accept: "application/json" } };
+  if (cuerpo !== undefined) {
+    opciones.headers["Content-Type"] = "application/json";
+    opciones.body = JSON.stringify(cuerpo);
+  }
+  return fetch(url, opciones).then((respuesta) => {
+    if (respuesta.status === 401) {
+      window.location.href = "/login";
+      throw new Error("sesión expirada: redirigiendo al login");
+    }
+    return respuesta.json().catch(() => ({})).then((datos) => {
+      if (!respuesta.ok) {
+        const detalle = (datos && datos.detail) || `HTTP ${respuesta.status}`;
+        throw new Error(String(detalle));
+      }
+      return datos || {};
+    });
+  });
+}
+
+function mensajeWa(idNodo, texto, ambar) {
+  const nodo = document.getElementById(idNodo);
+  if (!nodo) return;
+  nodo.replaceChildren();
+  nodo.textContent = String(texto);
+  nodo.className = ambar ? "text-xs text-amber-300" : "text-xs text-slate-300";
+}
+
+function textoEstadoWa(estado) {
+  const etiqueta = String(estado || "sin-dato");
+  const mapa = {
+    conectado: "conectado",
+    conectando: "conectando…",
+    desvinculado: "desvinculado (requiere re-vincular con QR)",
+    error: "error",
+    "sin-dato": "sin dato (puente caído o no configurado)",
+  };
+  return mapa[etiqueta] || etiqueta;
+}
+
+function badgeEstadoWa(estado) {
+  if (estado === "conectado") return el("span", "badge-vivo", "CONECTADO");
+  if (estado === "desvinculado") return el("span", "badge-purgada", "DESVINCULADO");
+  if (estado === "sin-dato") return el("span", "badge-stale", "SIN DATO");
+  return el("span", "badge-stale", String(estado || "?").toUpperCase());
+}
+
+function cargarWhatsapp() {
+  obtener("/api/whatsapp/estado").then(pintarWhatsapp)
+    .catch((error) => console.warn("WhatsApp estado:", error.message));
+  obtener("/api/whatsapp/destino").then(pintarWaDestino)
+    .catch((error) => console.warn("WhatsApp destino:", error.message));
+  obtener("/api/whatsapp/alertas?limite=50").then(pintarWaAlertas)
+    .catch((error) => console.warn("WhatsApp alertas:", error.message));
+  obtener("/api/whatsapp/pruebas?limite=20").then(pintarWaPruebas)
+    .catch((error) => console.warn("WhatsApp pruebas:", error.message));
+}
+
+function pintarWhatsapp(datos) {
+  const puente = datos.puente || {};
+  const nodo = document.getElementById("wa-estado");
+  if (nodo) {
+    nodo.replaceChildren();
+    nodo.appendChild(badgeEstadoWa(puente.estado));
+    nodo.appendChild(document.createTextNode(
+      ` ${textoEstadoWa(puente.estado)} · ${datos.activado ? "función activada" : "función apagada"}`,
+    ));
+    if (puente.motivo) nodo.appendChild(document.createTextNode(` · ${puente.motivo}`));
+    if (puente.uptime_s !== null && puente.uptime_s !== undefined) {
+      nodo.appendChild(document.createTextNode(` · uptime ${fmtNum(puente.uptime_s, 0)} s`));
+    }
+  }
+  const kpis = document.getElementById("wa-kpis");
+  if (kpis) {
+    kpis.replaceChildren();
+    kpis.appendChild(celdaKpi("Función", datos.activado ? "activada" : "apagada"));
+    kpis.appendChild(celdaKpi("Puente", puente.estado || "sin-dato"));
+    kpis.appendChild(celdaKpi("Umbral peligro", fmtNum(datos.umbral, 2)));
+    kpis.appendChild(celdaKpi("Cooldown", `${fmtNum(datos.cooldown_s, 0)} s`));
+    kpis.appendChild(celdaKpi("Destino", puente.destino_mask || "—"));
+    kpis.appendChild(celdaKpi("Tope por hora", fmtNum(datos.max_hora, 0)));
+    kpis.appendChild(celdaKpi("Último envío", hace(puente.ultimo_envio_ms)));
+    kpis.appendChild(celdaKpi("Esquema F28", datos.esquema_f28 ? "aplicado" : "sin aplicar"));
+  }
+  const errores = document.getElementById("wa-errores");
+  if (errores) {
+    errores.replaceChildren();
+    const lista = puente.errores_recientes || [];
+    if (lista.length) {
+      errores.appendChild(el("div", "text-slate-300", "Errores recientes del puente:"));
+      lista.forEach((item) => {
+        errores.appendChild(el("div", null, `${fmtMs(item.ts_ms)} · ${item.error || "—"}`));
+      });
+    } else if (puente.motivo) {
+      errores.textContent = `motivo: ${puente.motivo}`;
+    }
+  }
+}
+
+function pintarWaDestino(datos) {
+  const info = document.getElementById("wa-destino-info");
+  if (!info) return;
+  info.replaceChildren();
+  const mascara = datos.destino_mask || datos.destino;
+  info.appendChild(document.createTextNode(
+    mascara
+      ? `configurado: ${mascara} (se muestran solo los 4 últimos dígitos)`
+      : "sin número destino configurado",
+  ));
+  if (datos.origen) info.appendChild(document.createTextNode(` · origen: ${datos.origen}`));
+  if (datos.estado === "sin-dato") {
+    info.appendChild(document.createTextNode(
+      ` · puente no responde (${datos.detalle || "sin detalle"})`,
+    ));
+  }
+}
+
+function pintarWaAlertas(datos) {
+  const cuerpo = document.querySelector("#tabla-wa-alertas tbody");
+  if (!cuerpo) return;
+  cuerpo.replaceChildren();
+  const filas = datos.filas || [];
+  filas.forEach((fila) => {
+    const tr = document.createElement("tr");
+    const valores = [
+      fmtNum(fila.id, 0), fmtMs(fila.ts_ms), fmtNum(fila.imagen_id, 0),
+      fila.device_id || "—", fila.estado || "—", fmtNum(fila.intentos, 0),
+      fmtNum(fila.peligro, 2), fmtNum(fila.umbral, 2),
+      fila.etiqueta || "—", fila.motivo || "—",
+    ];
+    valores.forEach((valor) => {
+      const td = document.createElement("td");
+      td.textContent = String(valor);
+      tr.appendChild(td);
+    });
+    cuerpo.appendChild(tr);
+  });
+  if (!filas.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 10;
+    td.className = "text-slate-400";
+    td.textContent = datos.esquema_f28 === false
+      ? "esquema F28 no aplicado todavía (lo migra la ingesta al arrancar)"
+      : "sin alertas registradas";
+    tr.appendChild(td);
+    cuerpo.appendChild(tr);
+  }
+  const info = document.getElementById("wa-alertas-info");
+  if (info) info.textContent = `${filas.length} alerta(s) · límite ${fmtNum(datos.limite, 0)}`;
+}
+
+function pintarWaPruebas(datos) {
+  const cuerpo = document.querySelector("#tabla-wa-pruebas tbody");
+  if (!cuerpo) return;
+  cuerpo.replaceChildren();
+  const items = datos.items || [];
+  items.forEach((item) => {
+    const tr = document.createElement("tr");
+    [fmtMs(item.ts_ms), item.ok ? "sí" : "no", item.mensaje_id || "—", item.error || "—"]
+      .forEach((valor) => {
+        const td = document.createElement("td");
+        td.textContent = String(valor);
+        tr.appendChild(td);
+      });
+    cuerpo.appendChild(tr);
+  });
+  if (!items.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.className = "text-slate-400";
+    td.textContent = datos.estado === "sin-dato"
+      ? "puente no responde (sin pruebas consultables)"
+      : "sin pruebas de envío registradas";
+    tr.appendChild(td);
+    cuerpo.appendChild(tr);
+  }
+}
+
+function enviarWaPrueba() {
+  const boton = document.getElementById("wa-prueba");
+  if (boton) boton.disabled = true;
+  peticionWa("/api/whatsapp/prueba", "POST", {})
+    .then((datos) => {
+      const fallo = !datos.ok;
+      mensajeWa(
+        "wa-destino-msg",
+        fallo
+          ? `no se pudo enviar: ${datos.detalle || "puente no responde"}`
+          : `alerta de prueba enviada (mensaje ${datos.mensaje_id || "—"})`,
+        fallo,
+      );
+      cargarWhatsapp();
+    })
+    .catch((error) => mensajeWa("wa-destino-msg", `error: ${error.message}`, true))
+    .finally(() => { if (boton) boton.disabled = false; });
+}
+
+function guardarWaDestino() {
+  const entrada = document.getElementById("wa-destino");
+  const numero = normalizarE164Wa(entrada ? entrada.value : "");
+  if (!numero) {
+    mensajeWa("wa-destino-msg", "E.164 inválido: +<país><número>, 7-15 dígitos", true);
+    return;
+  }
+  peticionWa("/api/whatsapp/destino", "PUT", { destino: numero })
+    .then((datos) => {
+      mensajeWa(
+        "wa-destino-msg",
+        datos.ok
+          ? `destino guardado (${datos.destino_mask || "—"})`
+          : `no se pudo guardar: ${datos.detalle || "puente no responde"}`,
+        !datos.ok,
+      );
+      if (entrada) entrada.value = "";
+      cargarWhatsapp();
+    })
+    .catch((error) => mensajeWa("wa-destino-msg", `error: ${error.message}`, true));
+}
+
+function borrarWaDestino() {
+  peticionWa("/api/whatsapp/destino", "DELETE")
+    .then((datos) => {
+      mensajeWa(
+        "wa-destino-msg",
+        datos.ok
+          ? "destino restaurado desde el .env"
+          : `no se pudo borrar: ${datos.detalle || "puente no responde"}`,
+        !datos.ok,
+      );
+      cargarWhatsapp();
+    })
+    .catch((error) => mensajeWa("wa-destino-msg", `error: ${error.message}`, true));
+}
+
+function vincularWa() {
+  const entrada = document.getElementById("wa-password");
+  const password = entrada ? entrada.value : "";
+  if (!password) {
+    mensajeWa("wa-vinculo-msg", "introduce la password del admin para vincular", true);
+    return;
+  }
+  peticionWa("/api/whatsapp/vincular", "POST", { password })
+    .then((datos) => {
+      if (entrada) entrada.value = "";
+      if (!datos.ok) {
+        mensajeWa("wa-vinculo-msg", datos.detalle || "puente no responde", true);
+        return;
+      }
+      mensajeWa(
+        "wa-vinculo-msg",
+        `ventana abierta ${fmtNum(datos.ventana_s, 0)} s: escanea el QR con el móvil`,
+        false,
+      );
+      cargarWaQr();
+    })
+    .catch((error) => mensajeWa("wa-vinculo-msg", `error: ${error.message}`, true));
+}
+
+function desvincularWa() {
+  const entrada = document.getElementById("wa-password");
+  const password = entrada ? entrada.value : "";
+  if (!password) {
+    mensajeWa("wa-vinculo-msg", "introduce la password del admin para desvincular", true);
+    return;
+  }
+  peticionWa("/api/whatsapp/desvincular", "POST", { password })
+    .then(() => {
+      if (entrada) entrada.value = "";
+      ocultarWaQr();
+      mensajeWa("wa-vinculo-msg", "dispositivo desvinculado (store local borrado)", false);
+      cargarWhatsapp();
+    })
+    .catch((error) => mensajeWa("wa-vinculo-msg", `error: ${error.message}`, true));
+}
+
+function ocultarWaQr() {
+  const caja = document.getElementById("wa-qr-caja");
+  const img = document.getElementById("wa-qr");
+  if (img) img.removeAttribute("src");
+  if (caja) caja.className = "hidden";
+}
+
+function cargarWaQr() {
+  peticionWa("/api/whatsapp/qr", "GET")
+    .then((datos) => {
+      const caja = document.getElementById("wa-qr-caja");
+      const img = document.getElementById("wa-qr");
+      const info = document.getElementById("wa-qr-info");
+      const qr = String(datos.qr_data_url || "");
+      // El QR es una CREDENCIAL: solo se pinta si es un data-URL PNG válido.
+      if (!qr.startsWith("data:image/png;base64,")) {
+        ocultarWaQr();
+        mensajeWa("wa-vinculo-msg", datos.detalle || "el puente no entregó un QR", true);
+        return;
+      }
+      if (img) img.src = qr;
+      if (caja) caja.className = "flex flex-wrap items-center gap-3";
+      if (info) {
+        info.textContent = datos.expira_en_s
+          ? `caduca en ~${fmtNum(datos.expira_en_s, 0)} s`
+          : "";
+      }
+    })
+    .catch((error) => {
+      ocultarWaQr();
+      mensajeWa("wa-vinculo-msg", `QR: ${error.message}`, true);
+    });
+}
 /* -------------------------------- sesión --------------------------------- */
 // SPEC §9.2: POST /logout borra la sesión en la BD y expira la cookie; después
 // se navega al login (cualquier GET protegido responderá 401).
@@ -1250,7 +1573,31 @@ document.addEventListener("DOMContentLoaded", () => {
     alternarCanalGaleria("http");
   });
   document.getElementById("galeria-con-ia").addEventListener("click", alternarConIaGaleria);
-  document.getElementById("btn-salir").addEventListener("click", cerrarSesion);
+  // F28: panel WhatsApp (proxy autenticado; cero innerHTML).
+  const recargarWa = document.getElementById("wa-recargar");
+  if (recargarWa) recargarWa.addEventListener("click", cargarWhatsapp);
+  const vincularWaBtn = document.getElementById("wa-vincular");
+  if (vincularWaBtn) vincularWaBtn.addEventListener("click", vincularWa);
+  const desvincularWaBtn = document.getElementById("wa-desvincular");
+  if (desvincularWaBtn) desvincularWaBtn.addEventListener("click", desvincularWa);
+  const guardarWaBtn = document.getElementById("wa-destino-guardar");
+  if (guardarWaBtn) guardarWaBtn.addEventListener("click", guardarWaDestino);
+  const borrarWaBtn = document.getElementById("wa-destino-borrar");
+  if (borrarWaBtn) borrarWaBtn.addEventListener("click", borrarWaDestino);
+  const pruebaWaBtn = document.getElementById("wa-prueba");
+  if (pruebaWaBtn) pruebaWaBtn.addEventListener("click", enviarWaPrueba);
+  const entradaWa = document.getElementById("wa-destino");
+  if (entradaWa) {
+    entradaWa.addEventListener("keydown", (evento) => {
+      if (evento.key === "Enter") guardarWaDestino();
+    });
+  }
+  const passwordWa = document.getElementById("wa-password");
+  if (passwordWa) {
+    passwordWa.addEventListener("keydown", (evento) => {
+      if (evento.key === "Enter") vincularWa();
+    });
+  }  document.getElementById("btn-salir").addEventListener("click", cerrarSesion);
 
   cargarTodo();
   conectarWS();

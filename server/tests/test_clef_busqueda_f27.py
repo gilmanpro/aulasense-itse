@@ -363,7 +363,7 @@ def test_busqueda_expansion_rota_es_fail_open(galeria, monkeypatch):
 # Helpers
 # ------------------------------------------------------------------------------
 def _crear_db_clef(tmp_path: Path) -> Path:
-    """DB temporal con esquema F25 + F26 + clef_uso (replica test_clef_f26)."""
+    """DB temporal con esquema F25 + F26 + F28 + clef_uso (replica test_clef_f26)."""
     db = tmp_path / "aulasense_clef_busqueda.db"
     con = sqlite3.connect(db)
     try:
@@ -378,6 +378,8 @@ def _crear_db_clef(tmp_path: Path) -> Path:
         for _nombre, ddl in esquema.COLUMNAS_F25_IMAGENES:
             con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
         for _nombre, ddl in esquema.COLUMNAS_F26_IMAGENES:
+            con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
+        for _nombre, ddl in esquema.COLUMNAS_F28_IMAGENES:  # F28: decision_peligro
             con.execute(f"ALTER TABLE imagenes ADD COLUMN {ddl}")
         con.execute(
             "CREATE TABLE vision_uso (id INTEGER PRIMARY KEY AUTOINCREMENT, "

@@ -1,0 +1,63 @@
+# AulaSense — puente WhatsApp (Node/Baileys, F28; SPEC §17.4/§17.10 · D-F28-10).
+# Servidor node:http NATIVO en bind 127.0.0.1:8105 (el codigo del puente RECHAZA cualquier
+# host que no sea loopback). Ningun tunel lo publica y el navegador NUNCA habla con el: el
+# dashboard (con sesion + Origin guard) hace de proxy autenticado (SPEC §17.5).
+# El token AULASENSE_WA_TOKEN viaja SOLO por el EnvironmentFile (.env UNICO de la raiz, F26
+# §16.8): jamas por argv, ni en logs, ni en docs (SPEC §17.8.2).
+# ExecStart con rutas ABSOLUTAS: dentro de WSL el `npm`/`node` de WINDOWS es visible por
+# interop y NO debe usarse (R-F28-1: `command -v npm` resuelve a /mnt/c/... y "funciona");
+# ademas systemd no expande ~ (leccion F25-b1). El binario es el de la distro
+# (/home/aulasense/node, tarball SIN sudo; AULASENSE_WA_NODE_BIN en .env.example).
+# Instalacion (root dentro de debian-aulasense): ver server/deploy/README_wsl.md (seccion F28).
+[Unit]
+Description=AulaSense puente WhatsApp/Baileys (127.0.0.1:8105, token Bearer, sesion en aulasense-datos)
+Documentation=file:///home/aulasense/aulasense/server/deploy/README_wsl.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=aulasense
+Group=aulasense
+WorkingDirectory=/home/aulasense/aulasense
+# OJO (hallazgo README §P8): el EnvironmentFile PISA los Environment= de esta unit. El
+# destino/umbral/cooldown REALES son los del .env de la distro; nada se fija aqui con
+# Environment= (daria una falsa sensacion de control, patron de aulasense-ingesta).
+EnvironmentFile=/home/aulasense/aulasense/.env
+Environment=AULASENSE_WA_HOST=127.0.0.1
+Environment=AULASENSE_WA_PUERTO=8105
+# Orden del dueño (PLAN §14): Restart=always. LA EXCEPCION es la salida con codigo 78:
+# el puente sale con 78 cuando la sesion esta DESVINCULADA (DisconnectReason.loggedOut
+# 401, y tambien 403/440/411 — SPEC §17.4). Reintentar en bucle NO reconstruye la sesion
+# (el QR lo tiene que escanear el dueño); solo llenaria el journal. Con
+# RestartPreventExitStatus=78 la unit queda "failed" y espera la re-vinculacion manual
+# (procedimiento en docs/NOTES_operacion.md §9.2).
+ExecStart=/home/aulasense/node/bin/node /home/aulasense/aulasense/server/whatsapp/puente.mjs
+Restart=always
+RestartPreventExitStatus=78
+RestartSec=15
+TimeoutStopSec=20
+KillSignal=SIGTERM
+# --- Hardening (coherente con las units F25-auditoria). SIN ProtectHome a PROPOSITO: el
+# puente ESCRIBE la sesion de Baileys en /home/aulasense/aulasense-datos/whatsapp-auth
+# (dir 700) y puede escribir el override del destino (AULASENSE_WA_CONFIG_JSON, fichero
+# 600) en aulasense-datos; ProtectSystem=full no toca /home (mismo criterio que el resto). ---
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+# La sesion de Baileys es un SECRETO de facto (credenciales del dispositivo vinculado,
+# SPEC §17.8.3): UMask 0077 => dir 700 / ficheros 600 al crearlos.
+UMask=0077
+# Acotado: un run-away del puente no debe tumbar la VM que comparten 8 distros (D-F25-3).
+MemoryMax=256M
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

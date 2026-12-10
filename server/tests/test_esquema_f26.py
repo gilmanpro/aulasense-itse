@@ -244,7 +244,11 @@ def test_migracion_anade_columnas_y_tablas(conn):
     assert esquema.columnas_tabla(conn, "clef_uso") is not None
     estado = esquema.columnas_tabla(conn, "estado_sistema")
     assert {"ts_ms", "mqtt_conectado", "ingesta_activa", "detalle"} <= estado
-    assert set(resumen["tablas_nuevas"]) == {"clef_uso", "estado_sistema"}
+    # Subconjunto (NO igualdad): ``tablas_nuevas`` es ACUMULATIVO y las fases
+    # posteriores dan de alta sus tablas en la MISMA pasada de
+    # ``migrar_esquema_f26`` (F28: alertas_whatsapp / alertas_whatsapp_estado,
+    # SPEC §17.3). La igualdad exacta se rompía al añadir cualquier fase nueva.
+    assert {"clef_uso", "estado_sistema"} <= set(resumen["tablas_nuevas"])
 
 
 def test_migracion_idempotente_doble_pasada(conn):
