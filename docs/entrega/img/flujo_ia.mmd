@@ -1,14 +1,24 @@
-%%{init: {"theme":"base", "themeVariables":{"primaryColor":"#F7F7F7","primaryBorderColor":"#225082","primaryTextColor":"#424242","lineColor":"#225082","tertiaryColor":"#FFFFFF","fontFamily":"Helvetica, Arial, sans-serif","fontSize":"20px"},"flowchart":{"curve":"basis","nodeSpacing":60,"rankSpacing":90}}}%%
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Helvetica, Arial, sans-serif", "background": "#ffffff", "primaryTextColor": "#1f2937", "lineColor": "#64748b"}}}%%
 flowchart LR
- T[Una sola llamada por imagen: texto de Gemma + imagen QVGA adjunta]:::subtitulo -.-> A
- A[Etapa 1 - Gemma 4<br/>DESCRIBE: 1-2 frases + etiquetas]:::destacado -->|texto de la descripcion + JPEG QVGA| B[Etapa 2 - clef-flash<br/>DECIDE en UNA llamada: 6 categorias<br/>noul_cubre, score_actividad] --> C[Panel y galeria]
- N[Cuota compartida OpenRouter: 120/dia - 20/h]:::nota
- B -.-> N
- classDef subtitulo fill:#FFFFFF,stroke:#225082,stroke-width:2px
- classDef destacado stroke:#FFB000,stroke-width:4px
- classDef nota fill:#FFFFFF,stroke:#225082,stroke-dasharray: 5 5
- classDef ok stroke:#9EBE43,stroke-width:3px
- classDef fail stroke:#CD2E26,color:#CD2E26,stroke:#CD2E26
-
-
-
+ A[Foto QVGA llega al servidor] --> B[Clef-flash<br/>UNA llamada con imagen<br/>6 categorias + noul_peligro<br/>noul_cubre + score_actividad]
+ B --> C{"¿IMAGEN_<br/>DEGRADADA?"}
+ C --> D[SI - Descartar foto<br/>no llamar a Gemma]
+ C --> E["NO - Gemma 4 (Google)<br/>describe<br/>1-2 frases + etiquetas"]
+ E --> F{¿decision_peligro<br/>>= 0.60?}
+ F --> G[SI - Alerta por WhatsApp<br/>opt-in<br/>foto + descripcion]
+ F --> H[NO - Sin alerta]
+ D --> I[Panel y galeria<br/>foto + decision]
+ G --> I
+ H --> I
+ classDef ia fill:#ffffff,stroke:#225082,stroke-width:2px,color:#1f2937;
+ classDef google fill:#ffffff,stroke:#4285F4,stroke-width:3px,color:#1f2937;
+ classDef cf fill:#fff8ef,stroke:#F6821F,stroke-width:3px,color:#1f2937;
+ classDef ok fill:#f3f8e8,stroke:#9EBE43,stroke-width:2px,color:#1f2937;
+ classDef fail fill:#fff0ef,stroke:#CD2E26,stroke-width:3px,color:#1f2937;
+ classDef destacado fill:#fffdf0,stroke:#FFB000,stroke-width:4px,color:#1f2937;
+ class A,I ia;
+ class B cf;
+ class C,F destacado;
+ class D fail;
+ class E google;
+ class G,H ok;
